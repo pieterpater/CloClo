@@ -2215,71 +2215,128 @@ function buildForest(homeList, leafTex) {
     };
   }
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sv = new V3(), pv = new V3(), yAxis = new V3(0, 1, 0);
+  // each tree's transform is worked out once per size and then just copied in
   const write = (mesh, t, k) => {
     const i = mesh.count++;
     if (i >= mesh.instanceMatrix.count) { mesh.count--; return; }
-    q.setFromAxisAngle(yAxis, t.rot);
-    mesh.setMatrixAt(i, m.compose(pv.set(t.x, t.y, t.z), q, sv.set(t.sx * k, t.sy * k, t.sz * k)));
-    mesh.instanceColor.setXYZ(i, t.col[0], t.col[1], t.col[2]);
+    const key = k === 1 ? 'm1' : 'm' + k;
+    let e = t[key];
+    if (!e) {
+      q.setFromAxisAngle(yAxis, t.rot);
+      e = t[key] = new Float32Array(m.compose(pv.set(t.x, t.y, t.z), q, sv.set(t.sx * k, t.sy * k, t.sz * k)).elements);
+    }
+    mesh.instanceMatrix.array.set(e, i * 16);
+    const c = mesh.instanceColor.array;
+    c[i * 3] = t.col[0]; c[i * 3 + 1] = t.col[1]; c[i * 3 + 2] = t.col[2];
   };
-  const leafy = (t, d, k) => {
-    for (const mesh of d < 45 ? near[t.kind].cast : near[t.kind].main) write(mesh, t, k);
+  const leafy = (t, d, k, kind = t.kind) => {
+    for (const mesh of d < 45 ? near[kind].cast : near[kind].main) write(mesh, t, k);
   };
-  const last = new V3(1e9, 0, 1e9), R = Q.woods, RH = 5600; // hand-placed home woods reach further
-  let missing = 0, NEAR = 0;
-  const allMeshes = [];
-  group.traverse((o) => { if (o.isInstancedMesh) allMeshes.push(o); });
-  function rebuild(cam, budgetMs) {
-    for (const mesh of allMeshes) mesh.count = 0;
+  // Two passes. Trees within 450 m of an anchor point are redone every 18 m you move, choosing
+  // leafy, shadow-casting or plain shapes by distance; everything beyond, thousands of distant
+  // trees, is redone only when the anchor moves on (every 150 m), once its tiles are all made.
+  const farBins = {};
+  for (const k of ['broad', 'oval', 'poplar', 'far']) {
+    const mesh = new THREE.InstancedMesh(shapes[k], treeMat, caps[k]);
+    mesh.setColorAt(0, new THREE.Color()); mesh.count = 0;
+    group.add(mesh);
+    farBins[k] = mesh;
+  }
+  const R = Q.woods, RH = 5600, CUT = 450; // hand-placed home woods reach further
+  const nearMeshes = [], farMeshes = Object.values(farBins);
+  group.traverse((o) => { if (o.isInstancedMesh) { o.frustumCulled = false; if (!farMeshes.includes(o)) nearMeshes.push(o); } }); // they surround you anyway
+  const anchor = new V3(1e9, 0, 1e9), pending = new V3(), last = new V3(1e9, 0, 1e9);
+  let NEAR = 0, hasPending = false, farDirty = false;
+  function tilesAround(cx, cz, fn, reach = RH) {
+    const RR = Math.min(reach, RH);
+    for (let i = Math.floor((cx - RR) / FT); i <= Math.floor((cx + RR) / FT); i++)
+      for (let j = Math.floor((cz - RR) / FT); j <= Math.floor((cz + RR) / FT); j++) {
+        const ex = Math.max(i * FT - cx, 0, cx - (i + 1) * FT), ez = Math.max(j * FT - cz, 0, cz - (j + 1) * FT);
+        const td = Math.sqrt(ex * ex + ez * ez), key = ftKey(i, j);
+        if (td > Math.min(reach, R) && (td > RR || !homeForest.has(key))) continue;
+        if (fn(i, j, key, td) === false) return false;
+      }
+    return true;
+  }
+  // make the tiles around a point (out to reach), within a time budget; true once they all exist
+  function makeTiles(c, budgetMs, reach = RH) {
     const t0 = performance.now();
-    missing = 0;
-    for (let i = Math.floor((cam.x - RH) / FT); i <= Math.floor((cam.x + RH) / FT); i++)
-      for (let j = Math.floor((cam.z - RH) / FT); j <= Math.floor((cam.z + RH) / FT); j++) {
-        const td = Math.hypot(Math.max(i * FT - cam.x, 0, cam.x - (i + 1) * FT), Math.max(j * FT - cam.z, 0, cam.z - (j + 1) * FT));
-        const key = ftKey(i, j);
-        if (td > R && (td > RH || !homeForest.has(key))) continue;
-        let tile = forestTiles.get(key);
-        if (!tile) {
-          if (performance.now() - t0 > budgetMs) { missing++; continue; }
-          tile = forestTile(i, j);
-        }
-        const keepAll = td < 450;
+    return tilesAround(c.x, c.z, (i, j, key) => {
+      if (forestTiles.has(key)) return true;
+      if (performance.now() - t0 > budgetMs) return false;
+      forestTile(i, j);
+      return true;
+    }, reach);
+  }
+  const flush = (meshes) => {
+    for (const mesh of meshes) {
+      mesh.instanceMatrix.clearUpdateRanges(); mesh.instanceMatrix.addUpdateRange(0, mesh.count * 16); mesh.instanceMatrix.needsUpdate = true;
+      mesh.instanceColor.clearUpdateRanges(); mesh.instanceColor.addUpdateRange(0, mesh.count * 3); mesh.instanceColor.needsUpdate = true;
+    }
+  };
+  function rebuildFar() {
+    farDirty = false;
+    for (const mesh of farMeshes) mesh.count = 0;
+    const ax = anchor.x, az = anchor.z, R2 = R * R, RH2 = RH * RH, C2 = CUT * CUT;
+    tilesAround(ax, az, (i, j, key, td) => {
+      const fx = Math.max(Math.abs(i * FT - ax), Math.abs((i + 1) * FT - ax)), fz = Math.max(Math.abs(j * FT - az), Math.abs((j + 1) * FT - az));
+      if (fx * fx + fz * fz < C2) return; // wholly inside the near part
+      const tile = forestTiles.get(key);
+      if (!tile) { farDirty = true; return; } // not made yet: done again once it is
+      for (const t of tile.trees) {
+        if (!t.home && td > CUT && t.rank > (td < 1600 ? 0.55 : 0.2)) break; // sorted by rank
+        const dx = t.x - ax, dz = t.z - az, d2 = dx * dx + dz * dz;
+        if (d2 < C2 || d2 > (t.home ? RH2 : R2) || t.kind === 'shrub') continue;
+        if (t.home) { write(farBins[t.kind], t, 1); continue; }
+        const d = Math.sqrt(d2);
+        if (d < 1600) { if (t.rank < 0.55) write(farBins.far, t, 1.25); }
+        else if (t.rank < 0.2) write(farBins.far, t, 1.6);
+      }
+    });
+    flush(farMeshes);
+  }
+  function rebuildNear(cam) {
+    for (const mesh of nearMeshes) mesh.count = 0;
+    const ax = anchor.x, az = anchor.z, cx = cam.x, cz = cam.z, C2 = CUT * CUT;
+    for (let i = Math.floor((ax - CUT) / FT); i <= Math.floor((ax + CUT) / FT); i++)
+      for (let j = Math.floor((az - CUT) / FT); j <= Math.floor((az + CUT) / FT); j++) {
+        const tile = forestTiles.get(ftKey(i, j));
+        if (!tile) continue;
         for (const t of tile.trees) {
-          if (!keepAll && !t.home && t.rank > (td < 1600 ? 0.55 : 0.2)) break; // sorted by rank
-          const d = Math.hypot(t.x - cam.x, t.z - cam.z);
-          if (d > (t.home ? RH : R)) continue;
+          const ux = t.x - ax, uz = t.z - az;
+          if (ux * ux + uz * uz >= C2) continue;
+          const dx = t.x - cx, dz = t.z - cz, d = Math.sqrt(dx * dx + dz * dz);
           if (t.kind === 'shrub') {
             if (d < NEAR * 0.7) leafy(t, d, 1);
             else if (d < 320) write(d < 45 ? bins.shrub.cast : bins.shrub.main, t, 1);
             continue;
           }
-          if (t.home) {
-            if (t.kind === 'far' && d < 350) { if (d < NEAR) leafy({ ...t, kind: 'broad' }, d, 0.62); else write(d < 45 ? bins.broad.cast : bins.broad.main, t, 0.62); }
-            else if (d < NEAR && t.kind !== 'far') leafy(t, d, 1);
-            else write(d < 45 ? bins[t.kind].cast : bins[t.kind].main, t, 1);
-            continue;
-          }
+          if (t.home && t.kind === 'far') { if (d < NEAR) leafy(t, d, 0.62, 'broad'); else write(d < 45 ? bins.broad.cast : bins.broad.main, t, 0.62); continue; }
           if (d < NEAR) leafy(t, d, 1);
-          else if (d < 450) write(d < 45 ? bins[t.kind].cast : bins[t.kind].main, t, 1);
-          else if (d < 1600) { if (t.rank < 0.55) write(bins.far.main, t, 1.25); }
-          else if (t.rank < 0.2) write(bins.far.main, t, 1.6);
+          else write(d < 45 ? bins[t.kind].cast : bins[t.kind].main, t, 1);
         }
       }
-    for (const mesh of allMeshes) {
-      mesh.instanceMatrix.clearUpdateRanges(); mesh.instanceMatrix.addUpdateRange(0, mesh.count * 16); mesh.instanceMatrix.needsUpdate = true;
-      mesh.instanceColor.clearUpdateRanges(); mesh.instanceColor.addUpdateRange(0, mesh.count * 3); mesh.instanceColor.needsUpdate = true;
-      mesh.boundingSphere = null;
-    }
+    flush(nearMeshes);
   }
   // close-up trees are leafy whenever you walk, and in the views away from home
   function update(cam, budgetMs = 2, leafyOn = true) {
-    const moved = Math.hypot(cam.x - last.x, cam.z - last.z), nearR = leafyOn ? Q.leafy : 0;
-    if (moved < 18 && !missing && nearR === NEAR) return;
-    NEAR = nearR;
-    last.copy(cam);
-    rebuild(cam, budgetMs);
+    const nearR = leafyOn ? Q.leafy : 0;
+    let redoNear = nearR !== NEAR;
+    if (!hasPending && Math.hypot(cam.x - anchor.x, cam.z - anchor.z) > 150) { pending.copy(cam); hasPending = true; }
+    // the anchor moves as soon as the tiles near it exist; distant ones follow over the next frames
+    if (hasPending && makeTiles(pending, budgetMs, CUT + FT)) {
+      anchor.copy(pending); hasPending = false;
+      rebuildFar();
+      redoNear = true;
+    } else if (!hasPending && farDirty && makeTiles(anchor, budgetMs)) rebuildFar();
+    if (anchor.x > 1e8) return; // nothing made yet
+    if (redoNear || Math.hypot(cam.x - last.x, cam.z - last.z) > 18) {
+      NEAR = nearR;
+      last.copy(cam);
+      rebuildNear(cam);
+    }
   }
-  return { group, update, bins, near, count: () => allMeshes.reduce((a, m) => a + m.count, 0) };
+  return { group, update, bins, near, count: () => nearMeshes.concat(farMeshes).reduce((a, m) => a + m.count, 0) };
 }
 
 /* ------------------------------------------------------------------ */
