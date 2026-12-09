@@ -100,8 +100,33 @@ body {
 .dock button:focus-visible, .dock input:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
 .dock .push { background: var(--ember); color: var(--ember-ink); font-weight: 600; padding-inline: 14px; }
 .dock .push:hover { background: var(--ember); filter: brightness(1.08); }
-.wind { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 4px; font-size: 0.74rem; color: var(--ink-soft); }
+.wind, .clock { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 4px; font-size: 0.74rem; color: var(--ink-soft); }
 .wind input { width: 92px; accent-color: var(--ember); }
+.clock input { width: 150px; accent-color: var(--ember); }
+.clock output { display: inline-block; min-width: 2.9em; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 500; }
+.dock .play { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--edge); }
+.dock .play svg { width: 14px; height: 14px; fill: currentColor; }
+.dock .walk[aria-pressed="true"] { background: var(--ink); color: var(--ember-ink); box-shadow: none; }
+/* Walking: a reticle, prompts, help, and on touch screens a stick and two buttons */
+.walk-ui { position: fixed; inset: 0; pointer-events: none; }
+.reticle { position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%; background: rgba(255, 250, 240, 0.85); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25); }
+.prompt { position: absolute; left: 50%; top: calc(50% + 34px); transform: translateX(-50%); margin: 0; padding: 7px 12px; border-radius: 10px; background: var(--glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border: 1px solid var(--edge); font-size: 0.78rem; white-space: nowrap; opacity: 0; transition: opacity 0.25s; }
+.prompt.on { opacity: 1; }
+.walk-help { position: absolute; left: 50%; top: 24%; transform: translateX(-50%); width: min(26rem, calc(100vw - 48px)); box-sizing: border-box; padding: 14px 18px; border-radius: 14px; background: var(--glass); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border: 1px solid var(--edge); text-align: center; font-size: 0.8rem; line-height: 1.55; color: var(--ink-soft); transition: opacity 0.6s; }
+.walk-help strong { display: block; margin-bottom: 4px; font: italic 400 1.35rem/1.1 var(--f-display); color: var(--ink); }
+.walk-help.gone { opacity: 0; }
+.walk-help .tc, body.touch .walk-help .kb { display: none; }
+body.touch .walk-help .tc { display: inline; }
+.joy { position: absolute; width: 112px; height: 112px; margin: -56px 0 0 -56px; border-radius: 50%; border: 1px solid var(--edge); background: rgba(20, 18, 22, 0.22); opacity: 0; transition: opacity 0.15s; }
+.joy.on { opacity: 1; }
+.joy .knob { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; background: rgba(246, 239, 228, 0.55); }
+.tbtns { position: absolute; right: max(18px, env(safe-area-inset-right, 0px)); bottom: calc(132px + env(safe-area-inset-bottom, 0px)); display: none; flex-direction: column; gap: 10px; pointer-events: auto; }
+body.touch .tbtns { display: flex; }
+.tbtns button { width: 64px; height: 64px; border-radius: 50%; border: 1px solid var(--edge); background: var(--glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: var(--ink); font: 600 0.74rem/1 var(--f-ui); touch-action: none; }
+.tbtns button[hidden] { display: none; }
+body.walking .scrim { opacity: 0.6; }
+body.walking:not(.touch) .hint { display: none; }
+body.locked .walk-help { opacity: 0; }
 #loading {
   position: fixed;
   inset: 0;
@@ -121,6 +146,9 @@ body {
   .dock { gap: 4px 6px; }
   .dock button { padding: 9px 9px; font-size: 0.76rem; }
   .wind input { width: 72px; }
+  .clock input { width: 112px; }
+  .clock .lbl { display: none; }
+  body.walking .views, body.walking .wind { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   #loading { transition: none; }
@@ -134,25 +162,47 @@ body {
 </script>
 </head>
 <body>
-<canvas id="scene" tabindex="0" aria-label="A lone tree with a rope swing on a frosty meadow at sunrise. Drag to look around."></canvas>
+<canvas id="scene" tabindex="0" aria-label="A lone tree with a rope swing on a meadow beside a lake, with rabbits, a fox, deer, ducks and swans. Drag to look around, or walk with the W, A, S and D keys."></canvas>
 
 <div class="scrim" aria-hidden="true"></div>
 <header class="brand">
-  <h1>Morning Meadow</h1>
-  <p id="sunInfo">First frost · sun 8° above the hills</p>
+  <h1 id="title">Morning Meadow</h1>
+  <p id="sunInfo">06:37 · Sunrise · first frost</p>
 </header>
-<p class="hint">Drag to look around · scroll or pinch to zoom<br>Tap the swing to give it a push</p>
+<p class="hint">Drag to look around · scroll or pinch to zoom · tap the swing to push it<br>Press W, or Walk, to explore on foot</p>
 
 <nav class="dock" aria-label="Scene controls">
   <div class="views" role="group" aria-label="Viewpoint">
-    <button id="v-sunrise" type="button" aria-pressed="true">Sunrise</button>
+    <button id="v-meadow" type="button" aria-pressed="true">Meadow</button>
     <button id="v-swing" type="button" aria-pressed="false">Swing</button>
     <button id="v-canopy" type="button" aria-pressed="false">Canopy</button>
+    <button id="v-lake" type="button" aria-pressed="false">Lake</button>
     <button id="v-above" type="button" aria-pressed="false">Above</button>
   </div>
+  <button id="walk" class="walk" type="button" aria-pressed="false">Walk</button>
   <button id="push" class="push" type="button">Push the swing</button>
+  <div class="clock">
+    <button id="play" class="play" type="button" aria-pressed="false" aria-label="Let the day pass"></button>
+    <label for="time"><span class="lbl">Time</span> <output id="timeOut" for="time">06:37</output></label>
+    <input id="time" type="range" min="0" max="23.99" step="0.01" value="6.62">
+  </div>
   <label class="wind" for="wind">Wind <input id="wind" type="range" min="0" max="100" value="45"></label>
 </nav>
+
+<div id="walkUI" class="walk-ui" hidden>
+  <div class="reticle" aria-hidden="true"></div>
+  <p id="prompt" class="prompt" aria-live="polite"></p>
+  <div id="walkHelp" class="walk-help">
+    <strong>On foot</strong>
+    <span class="kb">Click to look around with the mouse · WASD or arrows to walk · Shift to run · Space to jump · E to sit on the swing · Esc frees the mouse</span>
+    <span class="tc">Left thumb walks, push further to run · drag on the right to look around</span>
+  </div>
+  <div id="joy" class="joy" aria-hidden="true"><div class="knob"></div></div>
+  <div class="tbtns">
+    <button id="actBtn" type="button" hidden>Sit</button>
+    <button id="jumpBtn" type="button">Jump</button>
+  </div>
+</div>
 
 <div id="loading" role="status"><div><h2>Morning Meadow</h2><p id="loadingText">Waking the meadow…</p></div></div>
 
@@ -165,6 +215,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
 
 /* ------------------------------------------------------------------ */
 /*  Small helpers                                                      */
@@ -240,9 +291,9 @@ const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
 const qp = params.get('q');
 const tierIndex = qp === 'low' ? 0 : qp === 'mid' ? 1 : qp === 'high' ? 2 : (isMobile ? 0 : 2);
 const TIERS = [
-  { near: 14000, far: 12000, leaves: 0.8, shadow: 2048, pr: 1.0, samples: 0 },
-  { near: 21000, far: 19000, leaves: 0.9, shadow: 2048, pr: 1.25, samples: 4 },
-  { near: 32000, far: 30000, leaves: 1.0, shadow: 4096, pr: 1.25, samples: 4 },
+  { near: 14000, far: 12000, leaves: 0.8, shadow: 2048, pr: 1.0, samples: 0, reflect: 0 },
+  { near: 21000, far: 19000, leaves: 0.9, shadow: 2048, pr: 1.25, samples: 4, reflect: 0.35 },
+  { near: 32000, far: 30000, leaves: 1.0, shadow: 4096, pr: 1.25, samples: 4, reflect: 0.5 },
 ];
 const Q = TIERS[tierIndex];
 
@@ -251,7 +302,7 @@ const Q = TIERS[tierIndex];
 /* ------------------------------------------------------------------ */
 const nA = perlin(101), nB = perlin(202), nC = perlin(303), nD = perlin(404), nE = perlin(505);
 
-function heightAt(x, z) {
+function baseHeight(x, z) {
   // Soft undulations of the meadow, rising a little towards the viewer.
   let h = fbm(nA, x * 0.0065, z * 0.0065, 3) * 2.4 + nB(x * 0.035, z * 0.035) * 0.32;
   h += 0.03 * clamp(z, -80, 70);
@@ -268,6 +319,40 @@ function heightAt(x, z) {
   }
   return h;
 }
+
+// A lake east of the tree: a bowl pressed into the meadow, with a flat beach and a soft bank.
+const LAKE = { x: 50, z: -15, ax: 36, az: 22 };
+function lakeQ(x, z) {
+  const dx = (x - LAKE.x) / LAKE.ax, dz = (z - LAKE.z) / LAKE.az;
+  const a = Math.atan2(dz, dx);
+  const wob = 1 + 0.1 * Math.sin(2 * a + 0.7) + 0.07 * Math.sin(3 * a + 2.1) + 0.04 * Math.sin(5 * a + 0.3);
+  return Math.hypot(dx, dz) / wob;
+}
+const WL = (() => {
+  let lo = 1e9;
+  for (let i = 0; i < 720; i++) {
+    const a = (i / 720) * TAU;
+    for (let r = 0.5; r < 3; r += 0.01) {
+      const x = LAKE.x + Math.cos(a) * r * LAKE.ax, z = LAKE.z + Math.sin(a) * r * LAKE.az;
+      if (lakeQ(x, z) >= 1.12) { lo = Math.min(lo, baseHeight(x, z)); break; }
+    }
+  }
+  return lo - 0.28;
+})();
+function heightAt(x, z) {
+  let h = baseHeight(x, z);
+  const q = lakeQ(x, z);
+  if (q < 1.35) {
+    const bank = WL + 0.32 + 0.06 * nB(x * 0.21, z * 0.21);
+    const bowl = bank - 3.0 * smooth(0.98, 0.3, q) - 0.25 * nB(x * 0.06 + 4.1, z * 0.06) * smooth(0.95, 0.6, q);
+    h = lerp(bowl, h, smooth(1.0, 1.35, q));
+  }
+  return h;
+}
+const waterDepth = (x, z) => WL - heightAt(x, z);
+// A small wooden jetty runs out from the west shore.
+const JETTY = { x0: 16.4, x1: 28.6, z: -13, hw: 0.8, top: WL + 0.62 };
+const onJetty = (x, z, m = 0) => x > JETTY.x0 - m && x < JETTY.x1 + m && Math.abs(z - JETTY.z) < JETTY.hw + m;
 
 // The farm track that curls past the tree (same curve in JS and GLSL).
 const trackX = (z) => 7.0 + 0.0042 * (z - 8.0) * (z - 8.0) + 1.2 * Math.sin(z * 0.05);
@@ -313,8 +398,14 @@ const sunDir = SUN_POINT.clone().sub(CAM_HOME).normalize();
 const U = {
   uTime: { value: 0 },
   uWind: { value: 0.45 },
-  uSunDir: { value: sunDir },
+  uSunDir: { value: sunDir.clone() },
   uSunCol: { value: new THREE.Color(1.0, 0.63, 0.33) },
+  uLightDir: { value: sunDir.clone() },      // the light that casts shadows: sun by day, moon by night
+  uMoonDir: { value: new V3(0, -1, 0) },
+  uMoonCol: { value: new THREE.Color(0, 0, 0) },
+  uSkyC: { value: Array.from({ length: 10 }, () => new THREE.Color()) },
+  uStars: { value: 0 },
+  uNight: { value: 0 },
   uSkyGain: { value: 1.55 },
   uFogGain: { value: 1.42 },
   uFogDensity: { value: 0.017 },
@@ -322,7 +413,119 @@ const U = {
   uFogBase: { value: TREE_BASE - 14 },
   uHaze: { value: 0.0003 },
   uTreeXZ: { value: new THREE.Vector2(-0.5, -0.3) },
+  uFrost: { value: 1 },
+  uFrostAxis: { value: new THREE.Vector2(-sunDir.x, -sunDir.z).normalize() },
+  uWaterLevel: { value: WL },
+  uPush: { value: Array.from({ length: 4 }, () => new THREE.Vector4(0, -999, 0, 0)) },
 };
+
+/* ------------------------------------------------------------------ */
+/*  Time of day                                                        */
+/* ------------------------------------------------------------------ */
+// The sun climbs from the east (towards -z, behind the tree from the default view), passes high
+// over the lake side (+x) and sets behind the viewer. The path is calibrated so that at the default
+// hour the sun sits exactly where it did in the original sunrise composition.
+const SUN_PATH = (() => {
+  const maxEl = THREE.MathUtils.degToRad(55), nightEl = THREE.MathUtils.degToRad(40), sweep = THREE.MathUtils.degToRad(240);
+  const el0 = Math.asin(sunDir.y), s0 = Math.asin(el0 / maxEl) / Math.PI;
+  return { maxEl, nightEl, sweep, t0: 6 + 14 * s0, azRise: Math.atan2(sunDir.x, -sunDir.z) - s0 * sweep };
+})();
+const DEFAULT_HOUR = SUN_PATH.t0;
+function sunDirAt(h, out) {
+  const P = SUN_PATH;
+  let el, az;
+  if (h >= 6 && h <= 20) { const s = (h - 6) / 14; el = P.maxEl * Math.sin(Math.PI * s); az = P.azRise + s * P.sweep; }
+  else { const s = ((((h - 20) % 24) + 24) % 24) / 10; el = -P.nightEl * Math.sin(Math.PI * s); az = P.azRise + P.sweep + s * (TAU - P.sweep); }
+  return out.set(Math.cos(el) * Math.sin(az), Math.sin(el), -Math.cos(el) * Math.cos(az));
+}
+// Sky: ten colours (cool/warm pairs from the horizon up, then two zenith tones), as in skyGradient().
+const SKY = {
+  night:   [[0.10, 0.12, 0.20], [0.12, 0.13, 0.22], [0.08, 0.10, 0.19], [0.09, 0.11, 0.20], [0.06, 0.08, 0.17], [0.065, 0.085, 0.175], [0.045, 0.06, 0.14], [0.045, 0.06, 0.14], [0.03, 0.045, 0.11], [0.02, 0.03, 0.08]],
+  predawn: [[0.34, 0.32, 0.46], [0.66, 0.44, 0.40], [0.28, 0.30, 0.48], [0.48, 0.38, 0.46], [0.20, 0.25, 0.48], [0.28, 0.30, 0.48], [0.14, 0.20, 0.42], [0.16, 0.21, 0.43], [0.10, 0.14, 0.33], [0.06, 0.09, 0.23]],
+  dawn:    [[0.66, 0.50, 0.58], [0.96, 0.56, 0.40], [0.58, 0.52, 0.66], [0.88, 0.62, 0.48], [0.44, 0.50, 0.70], [0.70, 0.66, 0.62], [0.30, 0.42, 0.68], [0.40, 0.52, 0.70], [0.20, 0.32, 0.58], [0.12, 0.21, 0.44]],
+  sunrise: [[0.82, 0.58, 0.64], [1.00, 0.64, 0.42], [0.76, 0.62, 0.72], [1.00, 0.76, 0.46], [0.60, 0.64, 0.78], [0.94, 0.87, 0.62], [0.42, 0.55, 0.76], [0.60, 0.76, 0.80], [0.28, 0.44, 0.68], [0.17, 0.29, 0.52]],
+  early:   [[0.80, 0.74, 0.72], [0.98, 0.82, 0.62], [0.72, 0.74, 0.80], [0.94, 0.86, 0.70], [0.56, 0.68, 0.84], [0.80, 0.84, 0.82], [0.40, 0.58, 0.84], [0.50, 0.66, 0.86], [0.28, 0.47, 0.78], [0.18, 0.34, 0.66]],
+  morning: [[0.80, 0.82, 0.86], [0.90, 0.88, 0.84], [0.70, 0.78, 0.88], [0.80, 0.84, 0.88], [0.52, 0.68, 0.88], [0.60, 0.74, 0.90], [0.38, 0.58, 0.88], [0.42, 0.62, 0.90], [0.26, 0.48, 0.84], [0.17, 0.36, 0.74]],
+  noon:    [[0.82, 0.85, 0.90], [0.86, 0.88, 0.90], [0.70, 0.79, 0.90], [0.74, 0.82, 0.92], [0.50, 0.68, 0.90], [0.54, 0.70, 0.92], [0.36, 0.57, 0.90], [0.38, 0.59, 0.92], [0.24, 0.47, 0.86], [0.15, 0.35, 0.76]],
+  after:   [[0.84, 0.82, 0.82], [0.96, 0.88, 0.76], [0.72, 0.78, 0.86], [0.88, 0.86, 0.80], [0.52, 0.68, 0.88], [0.66, 0.76, 0.86], [0.38, 0.58, 0.88], [0.46, 0.62, 0.88], [0.26, 0.48, 0.84], [0.17, 0.36, 0.74]],
+  golden:  [[0.86, 0.72, 0.66], [1.00, 0.74, 0.46], [0.76, 0.72, 0.76], [1.00, 0.82, 0.56], [0.56, 0.64, 0.82], [0.92, 0.86, 0.66], [0.40, 0.56, 0.82], [0.58, 0.70, 0.82], [0.27, 0.46, 0.76], [0.17, 0.33, 0.62]],
+  glow:    [[0.84, 0.50, 0.52], [1.00, 0.52, 0.26], [0.70, 0.52, 0.66], [1.00, 0.64, 0.34], [0.52, 0.52, 0.72], [0.96, 0.74, 0.48], [0.36, 0.46, 0.70], [0.62, 0.62, 0.66], [0.24, 0.36, 0.60], [0.14, 0.24, 0.46]],
+  sunset:  [[0.70, 0.42, 0.48], [0.98, 0.44, 0.20], [0.56, 0.42, 0.58], [0.92, 0.50, 0.30], [0.40, 0.40, 0.62], [0.72, 0.54, 0.50], [0.28, 0.34, 0.58], [0.40, 0.42, 0.58], [0.18, 0.26, 0.48], [0.10, 0.16, 0.34]],
+  dusk:    [[0.30, 0.30, 0.46], [0.70, 0.40, 0.30], [0.26, 0.28, 0.48], [0.52, 0.36, 0.40], [0.20, 0.24, 0.46], [0.30, 0.28, 0.46], [0.14, 0.19, 0.40], [0.16, 0.20, 0.42], [0.10, 0.14, 0.32], [0.06, 0.09, 0.22]],
+};
+// sg/fg: sky and fog gain; sun: colour of the sun's glow in the sky; light/li: shadow-casting light;
+// hs/hg/hi: hemisphere sky, ground, intensity; fog/haze: density; exp: exposure; stars; rays: god-ray gain.
+const NIGHT_KF = { sky: SKY.night, sg: 1.0, fg: 0.9, sun: [0, 0, 0], light: [0.55, 0.66, 1.0], li: 1.1, hs: [0.22, 0.3, 0.55], hg: [0.05, 0.05, 0.07], hi: 0.55, fog: 0.011, haze: 0.0004, exp: 2.3, stars: 1, rays: 0 };
+const KEYS = [
+  { h: 0, ...NIGHT_KF },
+  { h: 4.4, ...NIGHT_KF },
+  { h: 5.3, sky: SKY.predawn, sg: 1.1, fg: 1.0, sun: [0.5, 0.25, 0.15], light: [0.55, 0.66, 1.0], li: 0.6, hs: [0.32, 0.38, 0.62], hg: [0.1, 0.09, 0.09], hi: 0.75, fog: 0.02, haze: 0.0004, exp: 1.65, stars: 0.35, rays: 0 },
+  { h: 6.0, sky: SKY.dawn, sg: 1.35, fg: 1.3, sun: [1.0, 0.5, 0.28], light: [1.0, 0.5, 0.3], li: 1.8, hs: [0.5, 0.56, 0.82], hg: [0.22, 0.19, 0.16], hi: 1.0, fog: 0.02, haze: 0.00032, exp: 1.1, stars: 0, rays: 0.7 },
+  { h: DEFAULT_HOUR, sky: SKY.sunrise, sg: 1.55, fg: 1.42, sun: [1.0, 0.63, 0.33], light: [1.0, 0.6, 0.32], li: 4.6, hs: [0.62, 0.72, 0.95], hg: [0.32, 0.27, 0.2], hi: 1.25, fog: 0.017, haze: 0.0003, exp: 0.92, stars: 0, rays: 1 },
+  { h: 7.6, sky: SKY.early, sg: 1.6, fg: 1.5, sun: [1.0, 0.82, 0.6], light: [1.0, 0.82, 0.62], li: 5.0, hs: [0.6, 0.72, 0.98], hg: [0.3, 0.28, 0.2], hi: 1.35, fog: 0.009, haze: 0.00028, exp: 0.86, stars: 0, rays: 0.8 },
+  { h: 9.5, sky: SKY.morning, sg: 1.65, fg: 1.6, sun: [1.0, 0.92, 0.8], light: [1.0, 0.93, 0.82], li: 5.6, hs: [0.58, 0.72, 1.0], hg: [0.3, 0.29, 0.22], hi: 1.45, fog: 0.004, haze: 0.00022, exp: 0.8, stars: 0, rays: 0.55 },
+  { h: 13, sky: SKY.noon, sg: 1.7, fg: 1.65, sun: [1.0, 0.95, 0.86], light: [1.0, 0.96, 0.9], li: 5.8, hs: [0.58, 0.72, 1.0], hg: [0.3, 0.3, 0.22], hi: 1.5, fog: 0.0032, haze: 0.0002, exp: 0.78, stars: 0, rays: 0.45 },
+  { h: 16.5, sky: SKY.after, sg: 1.65, fg: 1.6, sun: [1.0, 0.88, 0.72], light: [1.0, 0.9, 0.76], li: 5.4, hs: [0.58, 0.72, 1.0], hg: [0.3, 0.29, 0.22], hi: 1.45, fog: 0.0045, haze: 0.00025, exp: 0.8, stars: 0, rays: 0.6 },
+  { h: 18.4, sky: SKY.golden, sg: 1.6, fg: 1.5, sun: [1.0, 0.66, 0.36], light: [1.0, 0.63, 0.33], li: 5.4, hs: [0.6, 0.66, 0.88], hg: [0.38, 0.28, 0.17], hi: 1.25, fog: 0.006, haze: 0.00032, exp: 0.86, stars: 0, rays: 1.0 },
+  { h: 19.4, sky: SKY.glow, sg: 1.5, fg: 1.4, sun: [1.0, 0.52, 0.22], light: [1.0, 0.5, 0.24], li: 4.4, hs: [0.6, 0.6, 0.85], hg: [0.32, 0.24, 0.18], hi: 1.15, fog: 0.009, haze: 0.00035, exp: 0.95, stars: 0, rays: 1.1 },
+  { h: 20.0, sky: SKY.sunset, sg: 1.3, fg: 1.2, sun: [1.0, 0.42, 0.16], light: [1.0, 0.42, 0.2], li: 1.6, hs: [0.52, 0.52, 0.78], hg: [0.26, 0.2, 0.16], hi: 0.9, fog: 0.011, haze: 0.00035, exp: 1.1, stars: 0, rays: 0.8 },
+  { h: 20.7, sky: SKY.dusk, sg: 1.1, fg: 1.0, sun: [0.55, 0.22, 0.1], light: [0.55, 0.66, 1.0], li: 0.6, hs: [0.3, 0.36, 0.6], hg: [0.1, 0.09, 0.09], hi: 0.75, fog: 0.012, haze: 0.0004, exp: 1.6, stars: 0.3, rays: 0 },
+  { h: 21.8, ...NIGHT_KF },
+  { h: 24, ...NIGHT_KF },
+];
+const frostAtHour = (h) => (h < 12 ? 1 - smooth(7.2, 10.5, h) : smooth(20.5, 24, h));
+const PHASES = [[4.3, 'Night'], [5.6, 'Blue hour'], [6.3, 'Dawn'], [7.4, 'Sunrise'], [10.5, 'Morning'], [14.5, 'Midday'], [17.6, 'Afternoon'], [19.2, 'Golden hour'], [20.3, 'Sunset'], [21.2, 'Dusk'], [24, 'Night']];
+const phaseName = (h) => PHASES.find((p) => h < p[0])[1];
+const meadowName = (h) => (h >= 4.5 && h < 11 ? 'Morning' : h < 15 && h >= 11 ? 'Midday' : h >= 15 && h < 17.6 ? 'Afternoon' : h >= 17.6 && h < 21 ? 'Evening' : 'Night') + ' Meadow';
+const fmtHour = (h) => { const m = Math.floor(((h % 24) + 24) % 24 * 60 + 1e-6); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+
+let sunLight, hemiLight;
+const SUN_TARGET = new V3(-1.5, TREE_BASE + 6, 0);
+const TOD = { hour: DEFAULT_HOUR, sunEl: 0, night: 0, day: 1, rays: 1, lightI: 0 };
+function applyTime(h) {
+  h = ((h % 24) + 24) % 24;
+  TOD.hour = h;
+  let i = 0;
+  while (i < KEYS.length - 2 && KEYS[i + 1].h <= h) i++;
+  const A = KEYS[i], B = KEYS[i + 1];
+  const t = clamp((h - A.h) / Math.max(1e-6, B.h - A.h), 0, 1);
+  const L = (a, b) => a + (b - a) * t;
+  const L3 = (a, b, out) => out.setRGB(L(a[0], b[0]), L(a[1], b[1]), L(a[2], b[2]));
+  for (let k = 0; k < 10; k++) L3(A.sky[k], B.sky[k], U.uSkyC.value[k]);
+  U.uSkyGain.value = L(A.sg, B.sg);
+  U.uFogGain.value = L(A.fg, B.fg);
+  U.uFogDensity.value = L(A.fog, B.fog);
+  U.uHaze.value = L(A.haze, B.haze);
+  L3(A.sun, B.sun, U.uSunCol.value);
+  const sd = sunDirAt(h, U.uSunDir.value);
+  const md = U.uMoonDir.value.set(-sd.x + 0.12, -sd.y + 0.1, -sd.z + 0.05).normalize();
+  const sunEl = Math.asin(sd.y), moonEl = Math.asin(md.y);
+  TOD.sunEl = sunEl;
+  TOD.night = 1 - smooth(-0.16, -0.02, sunEl);
+  TOD.day = smooth(-0.03, 0.12, sunEl);
+  U.uNight.value = TOD.night;
+  U.uStars.value = L(A.stars, B.stars);
+  U.uMoonCol.value.setRGB(0.78, 0.84, 1.0).multiplyScalar(TOD.night * smooth(-0.03, 0.1, moonEl));
+  U.uFrost.value = frostAtHour(h);
+  const bySun = sunEl > 0;
+  const dir = bySun ? sd : md;
+  const f = bySun ? smooth(0, 0.07, sunEl) : smooth(0, 0.12, moonEl);
+  U.uLightDir.value.copy(dir);
+  TOD.lightI = L(A.li, B.li) * f;
+  TOD.rays = L(A.rays, B.rays) * smooth(-0.01, 0.03, sunEl);
+  if (sunLight) {
+    L3(A.light, B.light, sunLight.color);
+    sunLight.intensity = TOD.lightI;
+    sunLight.position.copy(SUN_TARGET).addScaledVector(dir, 140);
+    L3(A.hs, B.hs, hemiLight.color);
+    L3(A.hg, B.hg, hemiLight.groundColor);
+    hemiLight.intensity = L(A.hi, B.hi);
+    WU.uLightCol.value.copy(sunLight.color).multiplyScalar(TOD.lightI);
+    WU.uWaterLight.value.copy(hemiLight.color).multiplyScalar(hemiLight.intensity * 0.9)
+      .add(new THREE.Color().copy(sunLight.color).multiplyScalar(TOD.lightI * Math.max(dir.y, 0) * 0.35));
+  }
+  if (grade) grade.uniforms.uExposure.value = L(A.exp, B.exp);
+}
 
 /* ------------------------------------------------------------------ */
 /*  Shared GLSL                                                         */
@@ -339,8 +542,19 @@ uniform float uFogFalloff;
 uniform float uFogBase;
 uniform float uHaze;
 uniform vec2 uTreeXZ;
+uniform vec3 uLightDir;
+uniform vec3 uMoonDir;
+uniform vec3 uMoonCol;
+uniform vec3 uSkyC[10];
+uniform float uStars;
+uniform float uNight;
+uniform float uFrost;
+uniform vec2 uFrostAxis;
+uniform float uWaterLevel;
+uniform vec4 uPush[4];
 
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float hash13(vec3 p3) { p3 = fract(p3 * 0.1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
 float vnoise(vec2 p) {
   vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
   float a = hash12(i), b = hash12(i + vec2(1.0, 0.0)), c = hash12(i + vec2(0.0, 1.0)), d = hash12(i + vec2(1.0, 1.0));
@@ -362,18 +576,19 @@ vec3 treeSway(vec3 p) {
 
 const GLSL_ATMO = /* glsl */`
 vec3 skyGradient(vec3 d) {
-  vec2 sh = normalize(uSunDir.xz);
+  vec2 sh = normalize(uSunDir.xz + vec2(1e-5, 0.0));
   float lh = length(d.xz);
   float az = lh > 1e-4 ? dot(d.xz / lh, sh) : 0.0;
   float tw = 0.5 + 0.5 * az;
   tw = tw * tw;
   float e = clamp(d.y, 0.0, 1.0);
-  vec3 h0 = mix(vec3(0.82, 0.58, 0.64), vec3(1.00, 0.64, 0.42), tw);
-  vec3 h1 = mix(vec3(0.76, 0.62, 0.72), vec3(1.00, 0.76, 0.46), tw);
-  vec3 h2 = mix(vec3(0.60, 0.64, 0.78), vec3(0.94, 0.87, 0.62), tw);
-  vec3 h3 = mix(vec3(0.42, 0.55, 0.76), vec3(0.60, 0.76, 0.80), tw);
-  vec3 h4 = vec3(0.28, 0.44, 0.68);
-  vec3 h5 = vec3(0.17, 0.29, 0.52);
+  // ten colours from the time-of-day keyframes: cool/warm pairs up to the zenith
+  vec3 h0 = mix(uSkyC[0], uSkyC[1], tw);
+  vec3 h1 = mix(uSkyC[2], uSkyC[3], tw);
+  vec3 h2 = mix(uSkyC[4], uSkyC[5], tw);
+  vec3 h3 = mix(uSkyC[6], uSkyC[7], tw);
+  vec3 h4 = uSkyC[8];
+  vec3 h5 = uSkyC[9];
   vec3 c = mix(h0, h1, smoothstep(0.0, 0.06, e));
   c = mix(c, h2, smoothstep(0.04, 0.2, e));
   c = mix(c, h3, smoothstep(0.16, 0.42, e));
@@ -385,10 +600,43 @@ vec3 sunGlow(vec3 d, float k) {
   float mu = max(dot(d, uSunDir), 0.0);
   return uSunCol * (0.24 * pow(mu, 5.0) + 0.6 * pow(mu, 32.0) * k + 2.4 * pow(mu, 420.0) * k);
 }
+// Stars, a faint milky way and the moon.
+vec3 nightSky(vec3 d) {
+  vec3 c = vec3(0.0);
+  if (uStars > 0.001 && d.y > 0.0) {
+    vec3 p = d * 230.0;
+    vec3 id = floor(p), f = fract(p) - 0.5;
+    float h = hash13(id);
+    if (h > 0.968) {
+      vec3 o = vec3(hash13(id + 11.1), hash13(id + 23.7), hash13(id + 41.3)) - 0.5;
+      float r = length(f - o * 0.55);
+      float b = pow((h - 0.968) / 0.032, 3.0);
+      float tw = 0.65 + 0.35 * sin(uTime * (1.5 + h * 7.0) + h * 91.0);
+      vec3 sc = mix(vec3(0.72, 0.82, 1.0), vec3(1.0, 0.86, 0.7), hash13(id + 5.0));
+      c += sc * smoothstep(0.2, 0.0, r) * (0.25 + 7.0 * b) * tw;
+    }
+    vec2 sp = d.xz / (1.0 + d.y);
+    float band = exp(-pow(dot(d, normalize(vec3(0.42, 0.5, 0.76))) * 3.2, 2.0));
+    c += vec3(0.45, 0.5, 0.72) * band * (0.25 + 0.75 * fbm3(sp * 7.0 + 3.0)) * 0.045;
+    c *= uStars * smoothstep(0.0, 0.16, d.y);
+  }
+  float mm = dot(d, uMoonDir);
+  float disc = smoothstep(0.99993, 0.999955, mm);
+  if (disc > 0.0) {
+    vec3 t1 = normalize(cross(uMoonDir, vec3(0.0, 1.0, 0.0)));
+    vec3 t2 = cross(t1, uMoonDir);
+    vec2 lc = vec2(dot(d, t1), dot(d, t2)) / 0.0095;
+    float mot = 0.74 + 0.26 * fbm3(lc * 2.2 + 7.0);
+    c += uMoonCol * disc * mot * 16.0;
+  }
+  c += uMoonCol * (0.35 * pow(max(mm, 0.0), 90.0) + 0.05 * pow(max(mm, 0.0), 8.0));
+  return c;
+}
 vec3 skyColor(vec3 d) {
   vec3 c = skyGradient(d) * uSkyGain + sunGlow(d, 1.0);
   float mu = dot(d, uSunDir);
   c += uSunCol * smoothstep(0.99996, 0.999982, mu) * 70.0;
+  c += nightSky(d);
   return c;
 }
 vec3 fogColor(vec3 rd) {
@@ -653,8 +901,9 @@ function buildSky() {
 /*  Terrain                                                            */
 /* ------------------------------------------------------------------ */
 function buildTerrain() {
-  const NR = 230, NA = 440, RMAX = 6200;
-  const radius = (i) => i * 0.9 + RMAX * Math.pow(i / NR, 3.2);
+  // Rings about half a metre apart out to the lake's far shore, then opening up towards the horizon.
+  const NR = 400, NA = 440, RMAX = 6200;
+  const radius = (i) => i * 0.5 + RMAX * Math.pow(i / NR, 8);
   const pos = new Float32Array((1 + NR * NA) * 3);
   pos[0] = 0; pos[1] = heightAt(0, 0); pos[2] = 0;
   let k = 3;
@@ -705,13 +954,23 @@ function buildTerrain() {
       c *= 0.8 + 0.45 * streak * smoothstep(15.0, 60.0, camD);
       c *= 1.0 + 0.7 * smoothstep(35.0, 110.0, camD) * (1.0 - smoothstep(250.0, 600.0, rr));
       c *= 0.82 + 0.36 * n3;
-      // frost in the long shadow of the tree
-      vec2 ax = normalize(-uSunDir.xz);
+      // frost in the long shadow the tree casts at sunrise; it melts by mid-morning
+      vec2 ax = uFrostAxis;
       float along = dot(wp.xz, ax);
       float across = abs(wp.x * ax.y - wp.z * ax.x);
       float frost = 0.18 + 0.6 * smoothstep(-2.0, 6.0, along) * (1.0 - smoothstep(4.0, 11.0, across)) * (1.0 - smoothstep(70.0, 110.0, along));
-      frost *= 1.0 - smoothstep(45.0, 80.0, rr);
+      frost *= (1.0 - smoothstep(45.0, 80.0, rr)) * uFrost;
       c = mix(c, vec3(0.16, 0.19, 0.21), frost * (0.25 + 0.3 * n3));
+      // the lake: a darker wet margin, then silt and sand under the water with moving caustics
+      float lakeY = wp.y - uWaterLevel;
+      float wet = 1.0 - smoothstep(0.04, 0.34, lakeY);
+      c = mix(c, c * 0.62 + vec3(0.016, 0.013, 0.008), wet);
+      float under = 1.0 - smoothstep(-0.06, 0.02, lakeY);
+      vec3 silt = mix(vec3(0.085, 0.07, 0.045), vec3(0.05, 0.055, 0.035), smoothstep(0.3, 0.7, n2));
+      c = mix(c, silt * (0.85 + 0.3 * n3), under);
+      float ca = vnoise(wp.xz * 1.6 + vec2(uTime * 0.31, uTime * 0.17)) + vnoise(wp.xz * 2.1 - vec2(uTime * 0.23, uTime * 0.29));
+      ca = pow(1.0 - abs(ca - 1.0), 7.0);
+      c += vec3(0.06, 0.07, 0.05) * ca * under * (1.0 - smoothstep(0.0, 1.6, -lakeY)) * (1.0 - uNight);
       // farm track
       float tx = 7.0 + 0.0042 * (wp.z - 8.0) * (wp.z - 8.0) + 1.2 * sin(wp.z * 0.05);
       float td = abs(abs(wp.x - tx) - 0.8);
@@ -886,7 +1145,7 @@ function buildTree(barkTex, leafTex) {
     }
     for (let i = 0; i < n - 1; i++) for (let j = 0; j < rs; j++) {
       const a = vbase + i * (rs + 1) + j, c = a + rs + 1;
-      idx.push(a, c, a + 1, c, c + 1, a + 1);
+      idx.push(a, a + 1, c, c, a + 1, c + 1); // counter-clockwise seen from outside
     }
     vbase += n * (rs + 1);
   }
@@ -994,16 +1253,18 @@ function buildTree(barkTex, leafTex) {
 /* ------------------------------------------------------------------ */
 /*  Grass                                                              */
 /* ------------------------------------------------------------------ */
-function grassClump(rnd, blades, segs, spread, widthMul = 1) {
+function grassClump(rnd, blades, segs, spread, o = {}) {
+  const { width = 1, h0 = 0.45, h1 = 1.1, bend0 = 0.12, bend1 = 0.67, stems = [] } = o;
   const pos = [], nor = [], tt = [], idx = [];
   let v = 0;
-  for (let b = 0; b < blades; b++) {
+  for (let b = 0; b < blades + stems.length; b++) {
+    const stem = b >= blades ? stems[b - blades] : null;
     const ang = rnd() * TAU, rad = Math.sqrt(rnd()) * spread;
-    const ox = Math.cos(ang) * rad, oz = Math.sin(ang) * rad;
-    const h = 0.45 + rnd() * 0.65, w = (0.03 + rnd() * 0.028) * widthMul;
+    const ox = stem ? stem.x : Math.cos(ang) * rad, oz = stem ? stem.z : Math.sin(ang) * rad;
+    const h = stem ? stem.h : h0 + rnd() * (h1 - h0), w = stem ? 0.016 : (0.03 + rnd() * 0.028) * width;
     const face = rnd() * TAU, fx = Math.cos(face), fz = Math.sin(face);
     const bd = face + Math.PI / 2 + (rnd() - 0.5) * 0.6, bx = Math.cos(bd), bz = Math.sin(bd);
-    const bend = 0.12 + rnd() * 0.55;
+    const bend = stem ? 0 : bend0 + rnd() * (bend1 - bend0);
     const nx = -fz, nz = fx;
     for (let s = 0; s <= segs; s++) {
       const t = s / segs, off = bend * h * t * t, y = h * t * (1 - 0.22 * bend * t);
@@ -1043,15 +1304,16 @@ const HOT = [
   { x: -5.5, z: 29, s: 8, w: 1 },
   { x: -4, z: 15, s: 7, w: 0.6 },
   { x: 0, z: 0, s: 8, w: 0.85 },
+  { x: 87.5, z: -11, s: 4.5, w: 0.6 }, // the lake view's foreground bank
 ];
 const grassHot = (x, z) => Math.max(...HOT.map((h) => h.w * Math.exp(-((x - h.x) ** 2 + (z - h.z) ** 2) / (2 * h.s * h.s))));
 
 const grassMaterial = () => patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), {
   key: 'grass', light: true, defines: '#define TRANS_MASK (vT * vT * (1.0 - 0.4 * vFrost))\n',
   uniforms: { uWrap: { value: 0.55 }, uTrans: { value: 1.15 }, uTransCol: { value: new THREE.Color(1.0, 0.8, 0.4) } },
-  vPars: 'attribute float aT; attribute vec3 aCol; attribute float aFrost; varying float vT; varying vec3 vCol; varying float vFrost;',
+  vPars: 'attribute float aT; attribute vec3 aCol; attribute float aFrost; attribute float aPetal; varying float vT; varying vec3 vCol; varying float vFrost; varying float vPetal;',
   vBegin: /* glsl */`
-    vT = aT; vCol = aCol; vFrost = aFrost;
+    vT = aT; vCol = aCol; vFrost = aFrost * uFrost; vPetal = aPetal;
     {
       vec3 ip = instanceMatrix[3].xyz;
       vec2 wd = normalize(vec2(1.0, 0.3));
@@ -1062,17 +1324,30 @@ const grassMaterial = () => patch(new THREE.MeshLambertMaterial({ side: THREE.Do
       vec3 off = vec3(wd.x, 0.0, wd.y) * (bendAmt * 0.15 + fl) * aT * aT;
       off.y = -dot(off.xz, off.xz) * 1.6;
       float s2 = dot(instanceMatrix[0].xyz, instanceMatrix[0].xyz);
+      // blades lean away from feet and paws passing through
+      float bh = position.y * sqrt(s2);
+      for (int i = 0; i < 4; i++) {
+        vec4 pu = uPush[i];
+        vec2 dv = ip.xz - pu.xz;
+        float dd = length(dv);
+        float k = (1.0 - smoothstep(pu.w * 0.25, pu.w, dd)) * step(abs(ip.y - pu.y), 1.6) * step(0.001, pu.w);
+        vec2 dir = dd > 1e-3 ? dv / dd : vec2(1.0, 0.0);
+        off.xz += dir * k * bh * 0.95;
+        off.y -= k * bh * 0.5;
+      }
       transformed += transpose(mat3(instanceMatrix)) * off / s2;
     }`,
-  fPars: 'varying float vT; varying vec3 vCol; varying float vFrost;',
+  fPars: 'varying float vT; varying vec3 vCol; varying float vFrost; varying float vPetal;',
   fColor: /* glsl */`
-    vec3 gc = vCol * mix(0.28, 1.0, smoothstep(0.0, 0.75, vT));
+    vec3 base = vCol;
+    if (vPetal > 0.5) base = vPetal < 1.5 ? vec3(0.07, 0.13, 0.03) : vPetal < 2.5 ? vCol : vec3(0.8, 0.52, 0.04);
+    vec3 gc = base * (vPetal > 1.5 ? 1.0 : mix(0.28, 1.0, smoothstep(0.0, 0.75, vT)));
     gc = mix(gc, vec3(0.46, 0.53, 0.58), vFrost * smoothstep(0.35, 1.0, vT) * 0.75);
     diffuseColor.rgb = gc;`,
   fNormal: /* glsl */`
     float faceDirection = 1.0;
     vec3 normal = normalize(vNormal);
-    vec3 sunV = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz);
+    vec3 sunV = normalize((viewMatrix * vec4(uLightDir, 0.0)).xyz);
     if (dot(normal, sunV) < 0.0) normal = -normal;
     vec3 upV = (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
     normal = normalize(normal * 0.6 + upV * 0.75);
@@ -1080,41 +1355,113 @@ const grassMaterial = () => patch(new THREE.MeshLambertMaterial({ side: THREE.Do
   fAO: CANOPY_AO + '\nreflectedLight.indirectDiffuse *= mix(0.4, 1.0, vT);',
 });
 
+// A flower: a thin stem with a flat ring of petals and a raised centre (aPetal marks the parts).
+function flowerGeo(rnd, petals) {
+  const pos = [], nor = [], tt = [], pt = [], idx = [];
+  const h = 1, w = 0.03;
+  // stem: two segments
+  for (let s = 0; s <= 2; s++) {
+    const t = s / 2, y = h * t, lean = 0.04 * t * t;
+    pos.push(-w * 0.5 + lean, y, 0, w * 0.5 + lean, y, 0); nor.push(0, 0, 1, 0, 0, 1); tt.push(t * 0.95, t * 0.95); pt.push(1, 1);
+  }
+  idx.push(0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4);
+  const top = new V3(0.04, h, 0);
+  const ring = (rad, y, kind, n) => {
+    const c0 = pos.length / 3;
+    pos.push(top.x, top.y + y, top.z); nor.push(0, 1, 0); tt.push(1); pt.push(kind);
+    for (let k = 0; k <= n; k++) {
+      const a = (k / n) * TAU, r = rad * (kind === 2 ? 0.75 + 0.25 * Math.abs(Math.cos(a * petals * 0.5)) : 1);
+      pos.push(top.x + Math.cos(a) * r, top.y + y - (kind === 2 ? 0.04 * rad : 0), top.z + Math.sin(a) * r); nor.push(0, 1, 0); tt.push(1); pt.push(kind);
+    }
+    for (let k = 0; k < n; k++) idx.push(c0, c0 + 2 + k, c0 + 1 + k);
+  };
+  ring(0.11, 0, 2, petals * 2);
+  ring(0.035, 0.012, 3, 6);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('aT', new THREE.Float32BufferAttribute(tt, 1));
+  g.setAttribute('aPetal', new THREE.Float32BufferAttribute(pt, 1));
+  g.setIndex(idx);
+  return g;
+}
+const withPetal = (g, v = 0) => { if (!g.attributes.aPetal) g.setAttribute('aPetal', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(v), 1)); return g; };
+
+// Reeds: tall blades plus a couple of straight stems; the cattail heads are a second mesh placed on the stems.
+const REED_STEMS = [{ x: 0.035, z: 0.02, h: 2.15 }, { x: -0.05, z: -0.03, h: 1.9 }];
+function cattailGeo() {
+  const parts = REED_STEMS.map((s) => {
+    const c = new THREE.CylinderGeometry(0.024, 0.024, 0.2, 7, 2);
+    c.translate(s.x, s.h - 0.2, s.z);
+    c.deleteAttribute('uv');
+    const n = c.attributes.position.count, at = new Float32Array(n);
+    for (let i = 0; i < n; i++) at[i] = c.attributes.position.getY(i) / s.h;
+    c.setAttribute('aT', new THREE.BufferAttribute(at, 1));
+    return c;
+  });
+  return withPetal(mergeGeometries(parts));
+}
+
 function buildGrass(nearCount, farCount) {
   const rnd = mulberry32(77);
   const lush = new THREE.Color().setRGB(0.22, 0.34, 0.12, THREE.SRGBColorSpace);
   const olive = new THREE.Color().setRGB(0.38, 0.41, 0.16, THREE.SRGBColorSpace);
   const straw = new THREE.Color().setRGB(0.66, 0.52, 0.28, THREE.SRGBColorSpace);
   const russet = new THREE.Color().setRGB(0.58, 0.36, 0.17, THREE.SRGBColorSpace);
+  const reedG = new THREE.Color().setRGB(0.34, 0.42, 0.17, THREE.SRGBColorSpace);
   const c = new THREE.Color(), c2 = new THREE.Color();
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e3 = new THREE.Euler(), sv = new V3(), p = new V3();
   const material = grassMaterial();
+  const FLOWERS = [
+    { c: [0.93, 0.92, 0.86], w: 0.36 },  // daisy
+    { c: [0.96, 0.76, 0.12], w: 0.3 },   // buttercup
+    { c: [0.72, 0.42, 0.66], w: 0.16 },  // clover
+    { c: [0.32, 0.46, 0.92], w: 0.1 },   // cornflower
+    { c: [0.86, 0.3, 0.34], w: 0.08 },   // campion
+  ];
+  const meadowColor = (x, z, tr) => {
+    const dry = smooth(-0.15, 0.4, nB(x * 0.045, z * 0.045) + 0.45 * smooth(18, -40, z) - 0.3 * smooth(18, 36, z) + 0.15 * (rnd() - 0.5));
+    c.copy(lush).lerp(olive, clamp(0.45 + nE(x * 0.11, z * 0.11) * 0.8 + (rnd() - 0.5) * 0.4, 0, 1));
+    c2.copy(straw).lerp(russet, rnd());
+    c.lerp(c2, dry * 0.8);
+    return 0.82 + rnd() * 0.32;
+  };
 
-  function layer(geo, count, sample, sizeOf) {
+  function layer(geo, count, sample, sizeOf, o = {}) {
+    withPetal(geo);
     const aCol = new Float32Array(count * 3), aFrost = new Float32Array(count);
     const mesh = new THREE.InstancedMesh(geo, material, count);
+    const mats = [];
     let i = 0, guard = 0;
     while (i < count && guard++ < count * 60) {
       const pt = sample();
       if (!pt) continue;
       const [x, z] = pt;
       if (Math.hypot(x, z) < 0.8) continue;
+      const wd = waterDepth(x, z);
+      if (o.reed ? (wd < -0.28 || wd > 0.55) : wd > -0.04) continue;
+      if (onJetty(x, z, 0.4)) continue;
       const tr = trackMask(x, z);
       if (rnd() < tr * 0.6) continue;
       const dT = Math.hypot(x + 0.5, z + 0.3);
       const size = sizeOf(x, z) * (1 - 0.5 * tr) * lerp(0.6, 1, smooth(0.8, 3.5, dT));
-      p.set(x, heightAt(x, z) - 0.03, z);
+      p.set(x, Math.max(heightAt(x, z), o.reed ? WL - 0.6 : -1e9) - 0.03, z);
       e3.set((rnd() - 0.5) * 0.25, rnd() * TAU, (rnd() - 0.5) * 0.25);
       q.setFromEuler(e3);
       sv.setScalar(size);
-      mesh.setMatrixAt(i, m.compose(p, q, sv));
-      const dry = smooth(-0.15, 0.4, nB(x * 0.045, z * 0.045) + 0.45 * smooth(18, -40, z) - 0.3 * smooth(18, 36, z) + 0.15 * (rnd() - 0.5));
-      c.copy(lush).lerp(olive, clamp(0.45 + nE(x * 0.11, z * 0.11) * 0.8 + (rnd() - 0.5) * 0.4, 0, 1));
-      c2.copy(straw).lerp(russet, rnd());
-      c.lerp(c2, dry * 0.8);
-      const v = 0.82 + rnd() * 0.32;
+      m.compose(p, q, sv);
+      mesh.setMatrixAt(i, m);
+      if (o.keep) mats.push(m.clone());
+      let v;
+      if (o.flower) {
+        let k = rnd(), f = FLOWERS[0];
+        for (const fl of FLOWERS) { k -= fl.w; if (k <= 0) { f = fl; break; } }
+        c.setRGB(f.c[0], f.c[1], f.c[2], THREE.SRGBColorSpace); v = 0.85 + rnd() * 0.2;
+      } else if (o.reed) {
+        c.copy(reedG).lerp(straw, clamp(rnd() * 0.35 + 0.4 * smooth(0.1, 0.6, nE(x * 0.07, z * 0.07)), 0, 1)); v = 0.8 + rnd() * 0.3;
+      } else v = meadowColor(x, z, tr);
       aCol[i * 3] = c.r * v; aCol[i * 3 + 1] = c.g * v; aCol[i * 3 + 2] = c.b * v;
-      aFrost[i] = frostAt(x, z) * (0.5 + 0.5 * rnd()) * (1 - tr * 0.8);
+      aFrost[i] = o.reed ? 0.1 : frostAt(x, z) * (0.5 + 0.5 * rnd()) * (1 - tr * 0.8);
       i++;
     }
     mesh.count = i;
@@ -1122,31 +1469,70 @@ function buildGrass(nearCount, farCount) {
     geo.setAttribute('aFrost', new THREE.InstancedBufferAttribute(aFrost, 1));
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
+    mesh.layers.set(1); // not drawn in the lake's reflection
+    mesh.userData.mats = mats;
     return mesh;
   }
 
+  const hotSample = () => {
+    const tot = HOT.reduce((a, h) => a + h.w * h.s * h.s, 0);
+    let k = rnd() * tot, h = HOT[0];
+    for (const c of HOT) { k -= c.w * c.s * c.s; if (k <= 0) { h = c; break; } }
+    const r = h.s * Math.sqrt(-2 * Math.log(1 - rnd() * 0.999)), a = rnd() * TAU;
+    return [h.x + Math.cos(a) * r, h.z + Math.sin(a) * r];
+  };
   // Dense, fine blades where the camera comes close.
-  const near = layer(grassClump(rnd, 14, 3, 0.26), nearCount,
-    () => {
-      const tot = HOT.reduce((a, h) => a + h.w * h.s * h.s, 0);
-      let k = rnd() * tot, h = HOT[0];
-      for (const c of HOT) { k -= c.w * c.s * c.s; if (k <= 0) { h = c; break; } }
-      const r = h.s * Math.sqrt(-2 * Math.log(1 - rnd() * 0.999)), a = rnd() * TAU;
-      return [h.x + Math.cos(a) * r, h.z + Math.sin(a) * r];
-    },
-    () => lerp(0.27, 0.4, rnd()));
+  const near = layer(grassClump(rnd, 14, 3, 0.26), nearCount, hotSample, () => lerp(0.27, 0.4, rnd()));
   // Wider, sparser clumps for the rest of the meadow around the tree.
   const CX = -2, CZ = 8, RAD = 60;
-  const far = layer(grassClump(rnd, 7, 2, 0.3, 1.7), farCount,
+  const far = layer(grassClump(rnd, 7, 2, 0.3, { width: 1.7 }), farCount,
     () => {
       const a = rnd() * TAU, r = Math.sqrt(rnd()) * RAD, x = CX + Math.cos(a) * r, z = CZ + Math.sin(a) * r;
       const d = (1 - smooth(46, 60, r)) * (1 - 0.75 * grassHot(x, z));
       return rnd() < d ? [x, z] : null;
     },
-    (x, z) => lerp(0.36, 0.52, rnd()));
+    () => lerp(0.36, 0.52, rnd()));
+  // Around the lake: a ring of meadow on the banks...
+  const lakeRing = () => {
+    const a = rnd() * TAU, r = lerp(0.82, 1.75, Math.pow(rnd(), 1.7));
+    const x = LAKE.x + Math.cos(a) * r * LAKE.ax, z = LAKE.z + Math.sin(a) * r * LAKE.az;
+    if (Math.hypot(x - CX, z - CZ) < RAD - 8 && rnd() < 0.8) return null;
+    return [x, z];
+  };
+  const bank = layer(grassClump(rnd, 8, 2, 0.3, { width: 1.5 }), Math.round(farCount * 0.7), lakeRing, () => lerp(0.36, 0.5, rnd()));
+  // ...and reeds in the shallows, in loose beds.
+  const reedSample = () => {
+    const x = LAKE.x + (rnd() * 2 - 1) * LAKE.ax * 1.1, z = LAKE.z + (rnd() * 2 - 1) * LAKE.az * 1.1;
+    if (nE(x * 0.06 + 3, z * 0.06) < -0.05 - 0.25 * rnd()) return null;
+    if (Math.hypot(x - 86, z + 13) < 11) return null; // keep the view from the east shore open
+    return [x, z];
+  };
+  const reeds = layer(grassClump(rnd, 9, 4, 0.13, { width: 1.3, h0: 1.2, h1: 2.1, bend0: 0.05, bend1: 0.3, stems: REED_STEMS }),
+    Math.round(nearCount * 0.03), reedSample, () => lerp(0.75, 1.1, rnd()), { reed: true, keep: true });
+  // Cattail heads on every other reed clump.
+  const heads = new THREE.InstancedMesh(cattailGeo(), material, Math.ceil(reeds.count / 2));
+  {
+    const hc = new Float32Array(heads.count * 3), hf = new Float32Array(heads.count);
+    const brown = new THREE.Color().setRGB(0.27, 0.16, 0.08, THREE.SRGBColorSpace);
+    let k = 0;
+    reeds.userData.mats.forEach((mm, i) => { if (i % 2 === 0) { heads.setMatrixAt(k, mm); hc.set([brown.r, brown.g, brown.b], k * 3); k++; } });
+    heads.count = k;
+    heads.geometry.setAttribute('aCol', new THREE.InstancedBufferAttribute(hc, 3));
+    heads.geometry.setAttribute('aFrost', new THREE.InstancedBufferAttribute(hf, 1));
+    heads.receiveShadow = true; heads.frustumCulled = false; heads.layers.set(1);
+  }
+  // Wildflowers in drifts.
+  const flowerSample = () => {
+    const pick = rnd();
+    const pt = pick < 0.45 ? hotSample() : pick < 0.75 ? lakeRing() : (() => { const a = rnd() * TAU, r = Math.sqrt(rnd()) * RAD; return [CX + Math.cos(a) * r, CZ + Math.sin(a) * r]; })();
+    if (!pt || nE(pt[0] * 0.05 + 9, pt[1] * 0.05) < 0.05 + 0.2 * rnd()) return null;
+    return pt;
+  };
+  const flowers = layer(flowerGeo(rnd, 6), Math.round(nearCount * 0.25), flowerSample, () => lerp(0.26, 0.4, rnd()), { flower: true });
+
   const group = new THREE.Group();
-  group.add(near, far);
-  group.userData.layers = [near, far];
+  group.add(near, far, bank, reeds, heads, flowers);
+  group.userData.layers = [near, far, bank, flowers];
   return group;
 }
 
@@ -1208,6 +1594,7 @@ function buildWoods() {
   const add = (kind, x, z, s, minR = 95) => {
     if (Math.hypot(x, z) < minR) return;
     lists[kind].push({ x, z, s, y: heightAt(x, z) });
+    if (Math.hypot(x - ROAM.x, z - ROAM.z) < ROAM.r + 40) COLLIDERS.push([x, z, 0.04 * s + 0.15]);
   };
   // Hedgerows where the meadow falls away: march outward until the ground has dropped a few metres.
   const edge = (deg, drop, jitter) => {
@@ -1274,6 +1661,7 @@ function buildShrubs() {
     uniforms: { uWrap: { value: 0.55 }, uTrans: { value: 0.45 }, uTransCol: { value: new THREE.Color(1.0, 0.9, 0.45) } },
   });
   const list = [{ x: -15, z: -46, s: 3.6 }, { x: 24, z: -78, s: 4.2 }, { x: -38, z: -20, s: 2.6 }, { x: 31, z: 52, s: 3.0 }];
+  for (const sp of list) { BLOCKERS.push([sp.x, sp.z, sp.s * 0.62]); COLLIDERS.push([sp.x, sp.z, sp.s * 0.5]); }
   const mesh = new THREE.InstancedMesh(geo, mat, list.length);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new V3(), p = new V3();
   list.forEach((sp, i) => {
@@ -1285,6 +1673,246 @@ function buildShrubs() {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
+}
+
+/* ------------------------------------------------------------------ */
+/*  The lake: water, lily pads and a jetty                             */
+/* ------------------------------------------------------------------ */
+// Ripple rings on the water: x, z, start time, strength. A small ring buffer.
+const RIPPLES = { list: Array.from({ length: 10 }, () => new THREE.Vector4(0, 0, -100, 0)), i: 0 };
+function addRipple(x, z, amp = 1) {
+  RIPPLES.list[RIPPLES.i].set(x, z, U.uTime.value, amp);
+  RIPPLES.i = (RIPPLES.i + 1) % RIPPLES.list.length;
+}
+const WU = {
+  uRip: { value: RIPPLES.list },
+  uWaterLight: { value: new THREE.Color(1, 1, 1) }, // ambient light reaching into the water
+  uLightCol: { value: new THREE.Color(1, 1, 1) },   // direct light, colour x intensity
+};
+
+const WATER_V = /* glsl */`
+uniform mat4 textureMatrix;
+attribute float aDepth;
+varying vec4 vUvR;
+varying vec3 vWP;
+varying float vDepth;
+void main() {
+  vUvR = textureMatrix * vec4(position, 1.0);
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWP = wp.xyz;
+  vDepth = aDepth;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}`;
+const WATER_F = GLSL_COMMON + GLSL_ATMO + /* glsl */`
+uniform sampler2D tDiffuse;
+uniform vec4 uRip[10];
+uniform vec3 uWaterLight;
+uniform vec3 uLightCol;
+varying vec4 vUvR;
+varying vec3 vWP;
+varying float vDepth;
+vec3 vnoiseD(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f), du = 6.0 * f * (1.0 - f);
+  float a = hash12(i), b = hash12(i + vec2(1.0, 0.0)), c = hash12(i + vec2(0.0, 1.0)), d = hash12(i + vec2(1.0, 1.0));
+  float k1 = b - a, k2 = c - a, k4 = a - b - c + d;
+  return vec3(a + k1 * u.x + k2 * u.y + k4 * u.x * u.y, du * vec2(k1 + k4 * u.y, k2 + k4 * u.x));
+}
+void main() {
+  vec3 toCam = cameraPosition - vWP;
+  float dist = length(toCam);
+  vec3 V = toCam / dist;
+  // wind ripples: a few octaves of drifting noise, calmer in the distance to avoid shimmer
+  vec2 p = vWP.xz;
+  vec2 grad = vec2(0.0);
+  float amp = 0.075 * (0.2 + uWind * 0.85), fr = 0.5;
+  vec2 wdir = vec2(0.96, 0.29);
+  mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
+  for (int i = 0; i < 5; i++) {
+    vec3 n = vnoiseD(p * fr + wdir * uTime * (0.3 + 0.16 * float(i)));
+    grad += n.yz * amp * fr;
+    p = rot * p; wdir = rot * wdir;
+    fr *= 2.07; amp *= 0.5;
+  }
+  grad *= 1.0 - 0.8 * smoothstep(20.0, 150.0, dist);
+  // rings from swimmers, paws and rising fish
+  for (int i = 0; i < 10; i++) {
+    vec4 r = uRip[i];
+    float age = uTime - r.z;
+    if (age < 0.0 || age > 6.0 || r.w <= 0.0) continue;
+    vec2 dv = vWP.xz - r.xy;
+    float d = length(dv);
+    float front = age * 0.85;
+    float env = exp(-pow((d - front) * 1.6, 2.0)) * exp(-age * 0.65) * r.w;
+    grad += (dv / max(d, 1e-3)) * sin((d - front) * 14.0) * env * 0.3;
+  }
+  vec3 N = normalize(vec3(-grad.x, 1.0, -grad.y));
+  float cosT = clamp(dot(N, V), 0.0, 1.0);
+  float F = 0.02 + 0.98 * pow(1.0 - cosT, 5.0);
+  vec3 Rv = reflect(-V, N);
+#ifdef NO_REFLECT
+  vec3 refl = skyColor(normalize(vec3(Rv.x, max(Rv.y, 0.02), Rv.z)));
+#else
+  vec2 ruv = vUvR.xy / vUvR.w + N.xz * 0.05 / (1.0 + dist * 0.02);
+  vec3 refl = texture2D(tDiffuse, ruv).rgb;
+#endif
+  float sd = max(dot(Rv, uLightDir), 0.0);
+  vec3 spec = uLightCol * (pow(sd, 900.0) * 14.0 + pow(sd, 120.0) * 0.25) * smoothstep(-0.02, 0.06, uLightDir.y);
+  vec3 body = vec3(0.011, 0.028, 0.026) * uWaterLight;
+  float dA = 1.0 - exp(-max(vDepth, 0.0) * 1.25 / max(cosT, 0.15));
+  float a = F + (1.0 - F) * dA;
+  vec3 col = F * refl + (1.0 - F) * dA * body + spec;
+  float shore = smoothstep(0.0, 0.07, vDepth);
+  a = clamp(a * shore, 0.0, 1.0);
+  col *= shore;
+  col = applyAtmo(col / max(a, 1e-3), vWP) * a;
+  gl_FragColor = vec4(col, a);
+}`;
+
+function buildLake(woodTex) {
+  const group = new THREE.Group();
+  // ---- water surface
+  const W = 78, H = 46;
+  const geo = new THREE.PlaneGeometry(W, H, Math.round(W / 0.6), Math.round(H / 0.6));
+  geo.deleteAttribute('uv');
+  const pa = geo.attributes.position, depth = new Float32Array(pa.count);
+  for (let i = 0; i < pa.count; i++) depth[i] = waterDepth(LAKE.x + pa.getX(i), LAKE.z - pa.getY(i));
+  geo.setAttribute('aDepth', new THREE.BufferAttribute(depth, 1));
+  const shader = { name: 'Lake', uniforms: { tDiffuse: { value: null }, color: { value: null }, textureMatrix: { value: null } }, vertexShader: WATER_V, fragmentShader: WATER_F };
+  let water;
+  if (Q.reflect > 0) {
+    const pr = renderer.getPixelRatio();
+    water = new Reflector(geo, {
+      shader, multisample: 0, clipBias: 0.002,
+      textureWidth: Math.round(innerWidth * pr * Q.reflect), textureHeight: Math.round(innerHeight * pr * Q.reflect),
+    });
+    water.userData.resize = () => {
+      const k = renderer.getPixelRatio() * Q.reflect;
+      water.getRenderTarget().setSize(Math.max(2, Math.round(innerWidth * k)), Math.max(2, Math.round(innerHeight * k)));
+    };
+  } else {
+    water = new THREE.Mesh(geo, new THREE.ShaderMaterial({ ...shader, uniforms: { tDiffuse: { value: null }, textureMatrix: { value: new THREE.Matrix4() } }, defines: { NO_REFLECT: '' } }));
+  }
+  Object.assign(water.material.uniforms, U, WU);
+  water.material.transparent = true;
+  water.material.depthWrite = false;
+  water.material.blending = THREE.CustomBlending;
+  water.material.blendSrc = THREE.OneFactor;
+  water.material.blendDst = THREE.OneMinusSrcAlphaFactor;
+  water.rotation.x = -Math.PI / 2;
+  water.position.set(LAKE.x, WL, LAKE.z);
+  water.renderOrder = 1;
+  group.add(water);
+
+  const rnd = mulberry32(5150), R = (a, b) => a + (b - a) * rnd();
+  const propMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), {
+    key: 'lily', light: true, uniforms: { uWrap: { value: 0.45 }, uTrans: { value: 0.35 }, uTransCol: { value: new THREE.Color(0.9, 1.0, 0.5) } },
+  });
+  // ---- lily pads: notched discs with a lighter rim, in drifts on the calmer water
+  const pad = new THREE.CircleGeometry(1, 20, 0.3, TAU - 0.3);
+  pad.rotateX(-Math.PI / 2);
+  pad.deleteAttribute('uv');
+  {
+    const pp = pad.attributes.position, col = new Float32Array(pp.count * 3);
+    for (let i = 0; i < pp.count; i++) {
+      const r = Math.hypot(pp.getX(i), pp.getZ(i));
+      pp.setY(i, 0.04 * r * r);
+      const k = 0.7 + 0.45 * r;
+      col.set([0.05 * k, 0.11 * k, 0.03 * k], i * 3);
+    }
+    pad.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    pad.computeVertexNormals();
+  }
+  const pads = [];
+  for (let k = 0; k < 7; k++) {
+    let cx, cz, tries = 0;
+    do { cx = LAKE.x + R(-26, 26); cz = LAKE.z + R(-14, 14); } while ((waterDepth(cx, cz) < 0.5 || waterDepth(cx, cz) > 2.0 || Math.hypot(cx - 86, cz + 13) < 16 || onJetty(cx, cz, 4)) && ++tries < 200);
+    const n = 8 + Math.floor(rnd() * 12);
+    for (let j = 0; j < n; j++) {
+      const x = cx + R(-3.2, 3.2), z = cz + R(-2.2, 2.2);
+      if (waterDepth(x, z) < 0.35 || pads.some((p) => Math.hypot(p.x - x, p.z - z) < (p.s + 0.18) * 1.1)) continue;
+      pads.push({ x, z, s: R(0.16, 0.32), a: R(0, TAU) });
+    }
+  }
+  const padMesh = new THREE.InstancedMesh(pad, propMat, Math.max(1, pads.length));
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sv = new V3(), pv = new V3(), yAxis = new V3(0, 1, 0);
+  pads.forEach((p, i) => {
+    q.setFromAxisAngle(yAxis, p.a);
+    padMesh.setMatrixAt(i, m4.compose(pv.set(p.x, WL + 0.012, p.z), q, sv.setScalar(p.s)));
+  });
+  padMesh.count = pads.length;
+  padMesh.receiveShadow = true;
+  group.add(padMesh);
+  // ---- water lilies on a few of the pads
+  const petals = [];
+  for (let ring = 0; ring < 2; ring++) {
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * TAU + ring * 0.39, tilt = ring ? 0.75 : 0.35;
+      const g = new THREE.SphereGeometry(1, 6, 4);
+      g.deleteAttribute('uv');
+      g.scale(0.014, 0.005, 0.042);
+      g.translate(0, 0, 0.04);
+      g.rotateX(-tilt);
+      g.rotateY(a);
+      g.translate(0, 0.012 + ring * 0.004, 0);
+      petals.push(g);
+    }
+  }
+  const heart = new THREE.SphereGeometry(0.016, 8, 6); heart.deleteAttribute('uv'); heart.translate(0, 0.028, 0);
+  const lilyGeo = mergeGeometries([...petals, heart]);
+  {
+    const pp = lilyGeo.attributes.position, col = new Float32Array(pp.count * 3);
+    const heartStart = pp.count - heart.attributes.position.count;
+    for (let i = 0; i < pp.count; i++) {
+      if (i >= heartStart) { col.set([0.85, 0.6, 0.06], i * 3); continue; }
+      const r = Math.hypot(pp.getX(i), pp.getZ(i));
+      col.set([0.86, lerp(0.84, 0.7, r / 0.08), lerp(0.82, 0.74, r / 0.08)], i * 3);
+    }
+    lilyGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  }
+  const lilyList = pads.filter((_, i) => i % 6 === 2);
+  const lilies = new THREE.InstancedMesh(lilyGeo, propMat, Math.max(1, lilyList.length));
+  lilyList.forEach((p, i) => {
+    q.setFromAxisAngle(yAxis, p.a * 3);
+    lilies.setMatrixAt(i, m4.compose(pv.set(p.x + 0.05, WL + 0.01, p.z), q, sv.setScalar(1.25)));
+  });
+  lilies.count = lilyList.length;
+  group.add(lilies);
+
+  // ---- the jetty: plank deck on two stringers and a double row of posts
+  const parts = [];
+  const plank = (x, w) => {
+    const b = new THREE.BoxGeometry(w, 0.045, JETTY.hw * 2 + R(-0.06, 0.04));
+    b.rotateY(R(-0.025, 0.025)); b.rotateZ(R(-0.012, 0.012));
+    b.translate(x, JETTY.top - 0.0225 + R(-0.008, 0.008), JETTY.z + R(-0.03, 0.03));
+    parts.push(b);
+  };
+  for (let x = JETTY.x0 + 0.1; x < JETTY.x1 - 0.1; x += 0.215) plank(x, 0.19);
+  for (const zs of [-0.55, 0.55]) {
+    const b = new THREE.BoxGeometry(JETTY.x1 - JETTY.x0, 0.14, 0.09);
+    b.translate((JETTY.x0 + JETTY.x1) / 2, JETTY.top - 0.045 - 0.07, JETTY.z + zs);
+    parts.push(b);
+  }
+  for (let x = JETTY.x0 + 0.7; x <= JETTY.x1 + 0.01; x += 2.4) {
+    for (const zs of [-JETTY.hw - 0.04, JETTY.hw + 0.04]) {
+      const xx = Math.min(x, JETTY.x1 - 0.08), bed = heightAt(xx, JETTY.z + zs) - 0.4;
+      const tall = xx > JETTY.x1 - 0.2 ? 0.55 : 0.04;
+      const top = JETTY.top + tall, h = top - bed;
+      const c = new THREE.CylinderGeometry(0.075, 0.085, h, 9);
+      c.translate(xx, bed + h / 2, JETTY.z + zs);
+      parts.push(c);
+    }
+  }
+  const jettyGeo = mergeGeometries(parts);
+  const wood = woodTex.clone(); wood.needsUpdate = true; wood.repeat.set(0.5, 0.5);
+  const jettyMat = patch(new THREE.MeshLambertMaterial({ map: wood, color: 0xb8aa98 }), {
+    key: 'wood', light: true, uniforms: { uWrap: { value: 0.3 }, uTrans: { value: 0.0 }, uTransCol: { value: new THREE.Color(1, 1, 1) } },
+  });
+  const jetty = new THREE.Mesh(jettyGeo, jettyMat);
+  jetty.castShadow = true; jetty.receiveShadow = true;
+  group.add(jetty);
+
+  return { group, water };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1381,8 +2009,673 @@ function buildSwing(attach, ropeTex, woodTex) {
     const maxE = (state.g / state.L) * (1 - Math.cos(1.05));
     if (energy > maxE) state.omega *= Math.sqrt(maxE / energy);
   }
+  // Pumping from the seat: add energy in the direction of travel, up to the same limit as a push.
+  function pump(k, dt) {
+    const dir = Math.abs(state.omega) > 0.05 ? Math.sign(state.omega) : 1;
+    state.omega += dir * 1.1 * k * dt;
+    const energy = 0.5 * state.omega * state.omega + (state.g / state.L) * (1 - Math.cos(state.theta));
+    const maxE = (state.g / state.L) * (1 - Math.cos(1.05));
+    if (energy > maxE) state.omega *= Math.sqrt(maxE / energy);
+  }
+  const brake = (dt) => { state.omega *= Math.exp(-1.6 * dt); };
   update(0, 0, 0);
-  return { group, update, push, pickables: [seat, ...ropes], seatPos: () => seatHolder.getWorldPosition(new V3()) };
+  return { group, update, push, pump, brake, state, pickables: [seat, ...ropes], pivot: mid.clone(), seatPos: (out = new V3()) => seatHolder.getWorldPosition(out) };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Animals: a small modelling kit, then rabbits, a fox, roe deer,     */
+/*  mallards and swans, each with a gait and a few simple habits       */
+/* ------------------------------------------------------------------ */
+const crom = (p0, p1, p2, p3, t) => 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
+// Make every triangle face away from `inside` (a point inside the solid).
+function faceOut(geo, inside) {
+  const p = geo.attributes.position, ix = geo.index.array, a = new V3(), b = new V3(), c = new V3(), n = new V3(), m = new V3();
+  for (let i = 0; i < ix.length; i += 3) {
+    a.fromBufferAttribute(p, ix[i]); b.fromBufferAttribute(p, ix[i + 1]); c.fromBufferAttribute(p, ix[i + 2]);
+    n.crossVectors(b.clone().sub(a), c.clone().sub(a));
+    m.copy(a).add(b).add(c).multiplyScalar(1 / 3);
+    if (n.dot(m.sub(inside(m))) < 0) { const t = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = t; }
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+// A lofted body: elliptical rings along z. Rows are [z, centreY, halfWidth, halfHeight].
+function loft(profile, rs = 12, sub = 3) {
+  const n = profile.length, get = (i) => profile[clamp(i, 0, n - 1)];
+  const rows = [];
+  for (let i = 0; i < n - 1; i++) {
+    const a = get(i - 1), b = get(i), c = get(i + 1), d = get(i + 2);
+    for (let s = 0; s < sub; s++) rows.push(b.map((_, k) => crom(a[k], b[k], c[k], d[k], s / sub)));
+  }
+  rows.push(profile[n - 1].slice());
+  const pos = [], idx = [], R = rs + 1;
+  for (const [z, y, w, h] of rows) for (let j = 0; j <= rs; j++) { const a = (j / rs) * TAU - Math.PI / 2; pos.push(Math.cos(a) * Math.max(w, 1e-4), y + Math.sin(a) * Math.max(h, 1e-4), z); }
+  for (let i = 0; i < rows.length - 1; i++) for (let j = 0; j < rs; j++) { const a = i * R + j, b = a + R; idx.push(a, a + 1, b, a + 1, b + 1, b); }
+  const c0 = pos.length / 3, last = rows[rows.length - 1], lr = (rows.length - 1) * R;
+  pos.push(0, rows[0][1], rows[0][0], 0, last[1], last[0]);
+  for (let j = 0; j < rs; j++) idx.push(c0, j, j + 1, c0 + 1, lr + j, lr + j + 1);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  const zs = rows.map((r) => r[0]);
+  const centre = (p) => { let k = 0; while (k < zs.length - 1 && zs[k + 1] < p.z) k++; return new V3(0, rows[k][1], clamp(p.z, zs[0], zs[zs.length - 1])); };
+  return faceOut(g, centre);
+}
+// A tube through points [[x,y,z]...] with radii; closed at both ends.
+function tube(points, radii, rs = 8) {
+  const P = points.map((p) => new V3(...p)), n = P.length;
+  const T = P.map((_, i) => P[Math.min(n - 1, i + 1)].clone().sub(P[Math.max(0, i - 1)]).normalize());
+  const nrm = Math.abs(T[0].y) > 0.9 ? new V3(1, 0, 0) : new V3(0, 1, 0);
+  const pos = [], idx = [], R = rs + 1;
+  for (let i = 0; i < n; i++) {
+    nrm.sub(T[i].clone().multiplyScalar(nrm.dot(T[i]))).normalize();
+    const bin = new V3().crossVectors(T[i], nrm);
+    for (let j = 0; j <= rs; j++) {
+      const a = (j / rs) * TAU, ca = Math.cos(a), sa = Math.sin(a), r = radii[i];
+      pos.push(P[i].x + (nrm.x * ca + bin.x * sa) * r, P[i].y + (nrm.y * ca + bin.y * sa) * r, P[i].z + (nrm.z * ca + bin.z * sa) * r);
+    }
+  }
+  for (let i = 0; i < n - 1; i++) for (let j = 0; j < rs; j++) { const a = i * R + j, c = a + R; idx.push(a, a + 1, c, c, a + 1, c + 1); }
+  const c0 = pos.length / 3, lr = (n - 1) * R;
+  const e0 = P[0].clone().addScaledVector(T[0], -radii[0] * 0.6), e1 = P[n - 1].clone().addScaledVector(T[n - 1], radii[n - 1] * 0.6);
+  pos.push(e0.x, e0.y, e0.z, e1.x, e1.y, e1.z);
+  for (let j = 0; j < rs; j++) idx.push(c0, j, j + 1, c0 + 1, lr + j, lr + j + 1);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  const seg = new THREE.Line3(), q = new V3();
+  const centre = (p) => { let best = null, bd = 1e9; for (let i = 0; i < n - 1; i++) { seg.set(P[i], P[i + 1]); seg.closestPointToPoint(p, true, q); const d = q.distanceToSquared(p); if (d < bd) { bd = d; best = q.clone(); } } return best; };
+  return faceOut(g, centre);
+}
+function ell(rx, ry, rz, at = [0, 0, 0], rot = [0, 0, 0], seg = 10) {
+  const g = new THREE.SphereGeometry(1, seg, Math.max(4, Math.round(seg * 0.7)));
+  g.deleteAttribute('uv');
+  g.scale(rx, ry, rz);
+  g.rotateX(rot[0]); g.rotateY(rot[1]); g.rotateZ(rot[2]);
+  g.translate(...at);
+  return g;
+}
+const COL = (hex) => new THREE.Color(hex);
+// Paint vertex colours with fn(position, normal, outColor), then merge the parts of one rigid segment.
+function paint(geo, fn) {
+  if (geo.attributes.uv) geo.deleteAttribute('uv');
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const p = geo.attributes.position, nn = geo.attributes.normal, col = new Float32Array(p.count * 3);
+  const pv = new V3(), nv = new V3(), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) { pv.fromBufferAttribute(p, i); nv.fromBufferAttribute(nn, i); fn(pv, nv, c); col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return geo;
+}
+const solid = (geo, color) => paint(geo, (p, n, c) => c.copy(color));
+const merge = (...parts) => mergeGeometries(parts.flat());
+
+let animalMat;
+function getAnimalMat() {
+  if (!animalMat) {
+    animalMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+      key: 'animal', light: true,
+      uniforms: { uWrap: { value: 0.45 }, uTrans: { value: 0.2 }, uTransCol: { value: new THREE.Color(1.0, 0.72, 0.45) } },
+      vPars: 'varying vec3 vObj;', vBegin: 'vObj = position;',
+      fPars: 'varying vec3 vObj;',
+      fColor: '#include <color_fragment>\n diffuseColor.rgb *= 0.84 + 0.3 * vnoise(vObj.xy * 170.0 + vObj.z * 113.0);',
+    });
+  }
+  return animalMat;
+}
+function part(parent, geo, x = 0, y = 0, z = 0) {
+  const o = new THREE.Object3D();
+  o.position.set(x, y, z);
+  parent.add(o);
+  if (geo) {
+    const m = new THREE.Mesh(geo, getAnimalMat());
+    m.castShadow = true; m.receiveShadow = true;
+    o.add(m);
+  }
+  return o;
+}
+const shade = (base, dark, light, n, k = 1) => {
+  // darker along the back, lighter underneath
+  const c = base.clone();
+  if (n.y > 0) c.lerp(dark, smooth(0.25, 1, n.y) * 0.55 * k);
+  else c.lerp(light, smooth(-0.15, -0.75, n.y) * k);
+  return c;
+};
+
+/* ---- geometry, built once per species ---- */
+const GEO = {};
+function rabbitGeo() {
+  if (GEO.rabbit) return GEO.rabbit;
+  const fur = COL(0x7a6551), dark = COL(0x4d3e30), belly = COL(0xd8ccb8), white = COL(0xf4f1ea), eye = COL(0x090707);
+  const furFn = (p, n, c) => c.copy(shade(fur, dark, belly, n));
+  const body = merge(
+    paint(loft([[-0.165, 0.03, 0.004, 0.004], [-0.15, 0.035, 0.06, 0.065], [-0.11, 0.045, 0.09, 0.095], [-0.05, 0.045, 0.085, 0.09],
+      [0.02, 0.04, 0.07, 0.078], [0.07, 0.045, 0.056, 0.066], [0.1, 0.06, 0.04, 0.05], [0.115, 0.07, 0.004, 0.004]], 14, 3), furFn),
+    solid(ell(0.028, 0.03, 0.026, [0, 0.07, -0.158]), white));
+  const ear = (s) => paint(ell(0.021, 0.07, 0.008, [0, 0.062, 0], [-0.28, 0, -0.16 * s]).translate(0.017 * s, 0.04, -0.02), (p, n, c) => {
+    c.copy(n.z > 0.25 ? COL(0xa98877) : fur);
+    if (p.y > 0.155) c.lerp(dark, 0.7);
+  });
+  const head = merge(
+    paint(loft([[-0.04, 0.025, 0.004, 0.004], [-0.03, 0.025, 0.034, 0.04], [0.005, 0.025, 0.042, 0.045], [0.04, 0.013, 0.034, 0.034],
+      [0.065, 0.004, 0.02, 0.022], [0.075, 0.002, 0.004, 0.004]], 12, 3), (p, n, c) => c.copy(shade(fur, dark, belly, n, p.z > 0.04 ? 0.6 : 1))),
+    ear(1), ear(-1),
+    solid(ell(0.0095, 0.0095, 0.0095, [0.034, 0.036, 0.018]), eye), solid(ell(0.0095, 0.0095, 0.0095, [-0.034, 0.036, 0.018]), eye),
+    solid(ell(0.007, 0.005, 0.005, [0, 0.01, 0.074]), COL(0x8c6a60)));
+  const hind = merge(paint(ell(0.03, 0.058, 0.066, [0, -0.035, 0.005]), furFn), paint(ell(0.02, 0.015, 0.062, [0, -0.105, 0.025]), (p, n, c) => c.copy(belly).lerp(fur, 0.35)));
+  const front = merge(paint(tube([[0, 0, 0], [0, -0.045, 0.006], [0, -0.082, 0.012]], [0.017, 0.014, 0.012], 7), furFn),
+    paint(ell(0.015, 0.01, 0.024, [0, -0.085, 0.022]), (p, n, c) => c.copy(belly)));
+  return (GEO.rabbit = { body, head, hind, front });
+}
+function foxGeo() {
+  if (GEO.fox) return GEO.fox;
+  const red = COL(0xb4561d), dark = COL(0x7a3412), white = COL(0xeee6da), black = COL(0x15100d);
+  const body = paint(loft([[-0.33, 0.02, 0.004, 0.004], [-0.3, 0.02, 0.06, 0.07], [-0.2, 0.0, 0.085, 0.1], [-0.05, -0.01, 0.078, 0.095],
+    [0.1, 0.0, 0.083, 0.105], [0.22, 0.03, 0.074, 0.1], [0.3, 0.07, 0.05, 0.065], [0.34, 0.1, 0.004, 0.004]], 14, 3), (p, n, c) => {
+    c.copy(shade(red, dark, red, n, 0.8));
+    if (p.z > 0.12 && n.y < 0.1 && n.z > -0.3) c.lerp(white, smooth(0.1, -0.5, n.y) * 0.9 + smooth(0.2, 0.3, p.z) * 0.6 * smooth(0.2, -0.4, n.y));
+  });
+  const ear = (s) => paint(new THREE.ConeGeometry(0.034, 0.085, 6).scale(1, 1, 0.45).rotateZ(-0.22 * s).translate(0.042 * s, 0.115, -0.015), (p, n, c) => c.copy(n.z < -0.2 ? black : red));
+  const head = merge(
+    paint(tube([[0, -0.04, -0.07], [0, 0.0, -0.02], [0, 0.04, 0.02]], [0.06, 0.058, 0.05], 10), (p, n, c) => c.copy(n.z > 0.2 && n.y < 0.2 ? white : red)),
+    paint(loft([[-0.06, 0.05, 0.004, 0.004], [-0.045, 0.05, 0.05, 0.05], [0.0, 0.05, 0.06, 0.055], [0.045, 0.035, 0.045, 0.04],
+      [0.1, 0.018, 0.024, 0.022], [0.145, 0.01, 0.014, 0.014], [0.165, 0.008, 0.004, 0.004]], 12, 3), (p, n, c) => {
+      c.copy(red);
+      if (n.y < -0.1 || (p.z > 0.02 && Math.abs(p.x) > 0.03 && n.y < 0.35)) c.copy(white);
+      if (p.z > 0.152) c.copy(black);
+    }),
+    ear(1), ear(-1),
+    solid(ell(0.009, 0.007, 0.007, [0.03, 0.065, 0.04]), black), solid(ell(0.009, 0.007, 0.007, [-0.03, 0.065, 0.04]), black));
+  const legPaint = (p, n, c) => c.copy(p.y < -0.06 ? black : red);
+  const frontUp = paint(tube([[0, 0.02, 0], [0, -0.08, 0.005], [0, -0.16, 0]], [0.034, 0.026, 0.02], 8), (p, n, c) => c.copy(red));
+  const frontLo = merge(paint(tube([[0, 0, 0], [0, -0.08, 0.004], [0, -0.155, 0.01]], [0.019, 0.016, 0.014], 7), legPaint), solid(ell(0.019, 0.012, 0.03, [0, -0.162, 0.022]), black));
+  const hindUp = paint(tube([[0, 0.03, 0], [0, -0.06, 0.03], [0, -0.15, 0.05]], [0.055, 0.045, 0.024], 8), (p, n, c) => c.copy(shade(red, dark, white, n, 0.5)));
+  const hindLo = merge(paint(tube([[0, 0, 0], [0, -0.1, -0.02], [0, -0.18, -0.03]], [0.02, 0.016, 0.014], 7), legPaint), solid(ell(0.019, 0.012, 0.03, [0, -0.19, -0.012]), black));
+  const tail = paint(loft([[-0.46, -0.13, 0.004, 0.004], [-0.41, -0.12, 0.04, 0.045], [-0.3, -0.09, 0.066, 0.07], [-0.18, -0.05, 0.068, 0.072],
+    [-0.06, -0.01, 0.045, 0.05], [0, 0, 0.02, 0.02]], 10, 3), (p, n, c) => c.copy(p.z < -0.385 ? white : shade(red, dark, red, n, 0.6)));
+  return (GEO.fox = { body, head, frontUp, frontLo, hindUp, hindLo, tail });
+}
+function deerGeo(buck) {
+  const key = buck ? 'buck' : 'doe';
+  if (GEO[key]) return GEO[key];
+  const coat = COL(buck ? 0x8a522b : 0x93603a), dark = COL(0x5e3a20), pale = COL(0xcdb69a), white = COL(0xf3eee6), black = COL(0x120e0c);
+  const body = paint(loft([[-0.52, 0.04, 0.004, 0.004], [-0.48, 0.04, 0.11, 0.13], [-0.35, 0.03, 0.16, 0.18], [-0.1, 0.0, 0.15, 0.175],
+    [0.15, 0.0, 0.15, 0.185], [0.32, 0.03, 0.13, 0.17], [0.42, 0.08, 0.08, 0.1], [0.46, 0.12, 0.004, 0.004]], 16, 3), (p, n, c) => {
+    c.copy(shade(coat, dark, pale, n));
+    if (p.z < -0.4 && n.z < -0.2 && p.y > -0.1) c.lerp(white, smooth(-0.2, -0.6, n.z));
+  });
+  const ear = (s) => paint(ell(0.04, 0.08, 0.013, [0, 0.07, 0], [-0.15, 0, -0.55 * s]).translate(0.05 * s, 0.035, -0.07), (p, n, c) => c.copy(n.z > 0.3 ? pale : coat).lerp(dark, p.y > 0.13 ? 0.6 : 0));
+  const neck = paint(tube([[0, -0.06, -0.07], [0, 0.14, 0.06], [0, 0.34, 0.17], [0, 0.48, 0.24]], [0.09, 0.072, 0.058, 0.05], 10), (p, n, c) => c.copy(shade(coat, dark, pale, n, 0.7)));
+  const parts = [
+    paint(loft([[-0.06, 0.0, 0.004, 0.004], [-0.05, 0.0, 0.055, 0.06], [0.0, 0.0, 0.06, 0.065], [0.07, -0.012, 0.043, 0.046],
+      [0.14, -0.022, 0.029, 0.032], [0.18, -0.026, 0.02, 0.022], [0.19, -0.026, 0.004, 0.004]], 12, 3).rotateX(0.55).translate(0, 0.02, 0), (p, n, c) => {
+      c.copy(coat);
+      const along = p.z * 0.85 - p.y * 0.52;
+      if (along > 0.15) c.copy(black);
+      else if (along > 0.11 && n.y < 0.2) c.copy(white);
+      else if (n.y < -0.3) c.copy(pale);
+    }),
+    ear(1), ear(-1),
+    solid(ell(0.013, 0.011, 0.011, [0.045, 0.035, 0.03]), black), solid(ell(0.013, 0.011, 0.011, [-0.045, 0.035, 0.03]), black),
+  ];
+  if (buck) {
+    const brown = COL(0x4a3a2a);
+    for (const s of [1, -1]) {
+      parts.push(solid(tube([[0.03 * s, 0.06, -0.03], [0.045 * s, 0.16, -0.04], [0.05 * s, 0.26, -0.05]], [0.012, 0.009, 0.005], 6), brown));
+      parts.push(solid(tube([[0.046 * s, 0.16, -0.04], [0.05 * s, 0.2, 0.01]], [0.008, 0.004], 5), brown));
+      parts.push(solid(tube([[0.05 * s, 0.23, -0.05], [0.055 * s, 0.26, -0.09]], [0.006, 0.003], 5), brown));
+    }
+  }
+  const head = merge(...parts);
+  const legPaint = (p, n, c) => c.copy(coat).lerp(pale, n.z < -0.3 ? 0.3 : 0);
+  const frontUp = paint(tube([[0, 0.04, 0], [0, -0.16, 0.01], [0, -0.34, 0]], [0.055, 0.04, 0.028], 8), legPaint);
+  const frontLo = merge(paint(tube([[0, 0, 0], [0, -0.17, 0.005], [0, -0.33, 0.01]], [0.024, 0.019, 0.017], 7), legPaint), solid(ell(0.022, 0.022, 0.03, [0, -0.345, 0.016]), black));
+  const hindUp = paint(tube([[0, 0.06, 0], [0, -0.12, 0.04], [0, -0.3, 0.06]], [0.09, 0.07, 0.035], 8), (p, n, c) => c.copy(shade(coat, dark, pale, n, 0.6)));
+  const hindLo = merge(paint(tube([[0, 0, 0], [0, -0.2, -0.03], [0, -0.42, -0.05]], [0.028, 0.021, 0.017], 7), legPaint), solid(ell(0.022, 0.022, 0.03, [0, -0.43, -0.035]), black));
+  return (GEO[key] = { body, neck, head, frontUp, frontLo, hindUp, hindLo });
+}
+function duckGeo(drake) {
+  const key = drake ? 'drake' : 'hen';
+  if (GEO[key]) return GEO[key];
+  const grey = COL(0x9a978f), brown = COL(0x7b5f43), chest = COL(0x5e3322), green = COL(0x1d4a2e), black = COL(0x141414), white = COL(0xf1f1ec);
+  const bill = COL(drake ? 0xd9c13a : 0xb06a2a), hen = COL(0x8a6a4b), henDark = COL(0x5a4330);
+  const body = paint(loft([[-0.27, 0.07, 0.004, 0.004], [-0.24, 0.06, 0.05, 0.035], [-0.14, 0.035, 0.105, 0.075], [0.02, 0.03, 0.115, 0.085],
+    [0.13, 0.045, 0.09, 0.08], [0.19, 0.07, 0.05, 0.055], [0.21, 0.08, 0.004, 0.004]], 14, 3), (p, n, c) => {
+    if (drake) {
+      c.copy(grey);
+      if (p.z > 0.09) c.copy(chest);
+      if (p.z < -0.17) c.copy(p.y > 0.05 ? black : white);
+      if (n.y > 0.6 && p.z < 0.05) c.lerp(brown, 0.6);
+    } else {
+      c.copy(hen).lerp(henDark, 0.5 * (0.5 + 0.5 * Math.sin(p.x * 160 + p.z * 90)) * smooth(0.0, 0.6, n.y));
+    }
+  });
+  const head = merge(
+    paint(tube([[0, 0, 0], [0, 0.06, 0.012], [0, 0.11, 0.03]], [0.034, 0.03, 0.03], 8), (p, n, c) => c.copy(drake ? (p.y < 0.025 ? white : green) : hen)),
+    paint(ell(0.036, 0.04, 0.052, [0, 0.13, 0.045]), (p, n, c) => c.copy(drake ? green : hen).lerp(drake ? black : henDark, p.y > 0.155 ? 0.4 : 0)),
+    solid(ell(0.02, 0.009, 0.044, [0, 0.118, 0.105], [0.18, 0, 0]), bill),
+    solid(ell(0.007, 0.007, 0.007, [0.028, 0.14, 0.065]), black), solid(ell(0.007, 0.007, 0.007, [-0.028, 0.14, 0.065]), black));
+  return (GEO[key] = { body, head });
+}
+function swanGeo() {
+  if (GEO.swan) return GEO.swan;
+  const white = COL(0xf2f0ea), shadeW = COL(0xc9c7c2), orange = COL(0xd2652a), black = COL(0x121212);
+  const wf = (p, n, c) => c.copy(white).lerp(shadeW, smooth(0.1, -0.8, n.y) * 0.6);
+  const body = merge(
+    paint(loft([[-0.62, 0.16, 0.004, 0.004], [-0.56, 0.14, 0.09, 0.06], [-0.4, 0.11, 0.24, 0.17], [-0.1, 0.1, 0.28, 0.2],
+      [0.2, 0.1, 0.24, 0.18], [0.35, 0.12, 0.15, 0.12], [0.42, 0.15, 0.004, 0.004]], 16, 3), wf),
+    paint(ell(0.17, 0.11, 0.36, [0.1, 0.22, -0.12], [0.18, 0, 0.15]), wf), paint(ell(0.17, 0.11, 0.36, [-0.1, 0.22, -0.12], [0.18, 0, -0.15]), wf));
+  const head = merge(
+    paint(tube([[0, 0, 0], [0, 0.18, 0.06], [0, 0.36, 0.06], [0, 0.5, 0.0], [0, 0.6, 0.02], [0, 0.64, 0.08]], [0.06, 0.045, 0.04, 0.038, 0.04, 0.042], 10), wf),
+    paint(ell(0.045, 0.045, 0.07, [0, 0.645, 0.1]), wf),
+    solid(ell(0.022, 0.016, 0.06, [0, 0.635, 0.17], [0.35, 0, 0]), orange),
+    solid(ell(0.014, 0.018, 0.016, [0, 0.655, 0.135]), black),
+    solid(ell(0.007, 0.007, 0.007, [0.034, 0.66, 0.11]), black), solid(ell(0.007, 0.007, 0.007, [-0.034, 0.66, 0.11]), black));
+  return (GEO.swan = { body, head });
+}
+
+/* ---- rigs ---- */
+function makeQuadruped(g, o) {
+  const root = new THREE.Group();
+  const body = part(root, g.body, 0, o.bodyY, 0);
+  const neck = g.neck ? part(body, g.neck, ...o.neck) : null;
+  const head = neck ? part(neck, g.head, ...o.head) : part(body, g.head, ...o.head);
+  const legs = o.legs.map(([x, y, z, front]) => {
+    const upper = part(body, front ? g.frontUp : g.hindUp, x, y, z);
+    const lower = part(upper, front ? g.frontLo : g.hindLo, ...(front ? o.frontKnee : o.hindKnee));
+    return { upper, lower, front };
+  });
+  const tail = g.tail ? part(body, g.tail, ...o.tail) : null;
+  return { root, body, neck, head, legs, tail };
+}
+function makeRabbit() {
+  const g = rabbitGeo(), root = new THREE.Group();
+  const body = part(root, g.body, 0, 0.1, 0);
+  const head = part(body, g.head, 0, 0.075, 0.095);
+  const hind = [1, -1].map((s) => part(body, g.hind, 0.055 * s, 0.02, -0.085));
+  const front = [1, -1].map((s) => part(body, g.front, 0.03 * s, -0.005, 0.072));
+  return { root, body, head, hind, front };
+}
+
+/* ---- behaviour helpers ---- */
+const ROAM = { x: 15, z: -5, r: 118 };
+const TRUNK = new THREE.Vector2(0.05, -0.05);
+const BLOCKERS = []; // [x, z, r] that animals walk around, filled as shrubs are built
+const COLLIDERS = [[0.05, -0.05, 0.8]]; // [x, z, r] the walker can't pass: the trunk, shrubs, trees
+function landOK(x, z, margin = 0.1) {
+  if (Math.hypot(x - ROAM.x, z - ROAM.z) > ROAM.r) return false;
+  if (Math.hypot(x - TRUNK.x, z - TRUNK.y) < 1.4) return false;
+  if (onJetty(x, z, 0.3)) return false;
+  for (const b of BLOCKERS) if (Math.hypot(x - b[0], z - b[1]) < b[2]) return false;
+  return waterDepth(x, z) < -margin;
+}
+const waterOK = (min) => (x, z) => waterDepth(x, z) > min && !onJetty(x, z, 0.6) && lakeQ(x, z) < 0.95;
+const angDiff = (a, b) => { let d = (b - a) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return d; };
+// Turn towards a target and step forward, sliding around water and other obstacles.
+function steer(a, tx, tz, speed, dt, ok, turn = 4) {
+  let want = Math.atan2(tx - a.p.x, tz - a.p.z);
+  const look = Math.max(0.8, speed * 0.7);
+  let found = null;
+  for (const off of [0, 0.4, 0.8, 1.2, 1.6, 2.1, 2.6, 3.0]) {
+    for (const s of off ? [a.side, -a.side] : [1]) {
+      const yy = want + off * s;
+      if (ok(a.p.x + Math.sin(yy) * look, a.p.z + Math.cos(yy) * look)) { found = yy; if (off > 1.5) a.side = s; break; }
+    }
+    if (found !== null) break;
+  }
+  if (found === null) found = a.yaw + Math.PI;
+  a.yaw += clamp(angDiff(a.yaw, found), -turn * dt, turn * dt);
+  const nx = a.p.x + Math.sin(a.yaw) * speed * dt, nz = a.p.z + Math.cos(a.yaw) * speed * dt;
+  if (ok(nx, nz)) { a.p.x = nx; a.p.z = nz; return true; }
+  return false;
+}
+function pickNear(rnd, x, z, r0, r1, ok) {
+  for (let i = 0; i < 30; i++) {
+    const a = rnd() * TAU, r = r0 + rnd() * (r1 - r0), px = x + Math.sin(a) * r, pz = z + Math.cos(a) * r;
+    if (ok(px, pz)) return { x: px, z: pz };
+  }
+  return { x, z };
+}
+const awayFrom = (a, th, dist) => { const dx = a.p.x - th.x, dz = a.p.z - th.z, d = Math.hypot(dx, dz) || 1; return { x: a.p.x + (dx / d) * dist, z: a.p.z + (dz / d) * dist }; };
+function legGait(legs, phase, offsets, amp, knee) {
+  legs.forEach((L, i) => {
+    const ph = phase + offsets[i] * TAU;
+    L.upper.rotation.x = amp * Math.sin(ph);
+    const flex = Math.max(0, Math.cos(ph)) * knee;
+    L.lower.rotation.x = L.front ? flex : -flex * 0.8;
+  });
+}
+const GAIT = {
+  walk: { off: [0.25, 0.75, 0.0, 0.5], amp: 0.32, knee: 0.55 },
+  trot: { off: [0.0, 0.5, 0.5, 0.0], amp: 0.45, knee: 0.8 },
+  gallop: { off: [0.0, 0.12, 0.55, 0.65], amp: 0.8, knee: 1.0 },
+};
+const ease = (cur, target, rate, dt) => cur + (target - cur) * (1 - Math.exp(-rate * dt));
+
+/* ---- species ---- */
+function makeCritter(kind, rig, x, z, rnd, extra = {}) {
+  const a = { kind, rig, p: new V3(x, 0, z), yaw: rnd() * TAU, side: rnd() < 0.5 ? 1 : -1, state: 'idle', timer: rnd() * 3, speed: 0, phase: rnd() * TAU,
+    target: { x, z }, home: { x, z }, rnd, sit: 0, graze: 0, alert: 0, hopT: -1, pause: 0, ripT: 0, look: 0, ...extra };
+  rig.root.position.set(x, heightAt(x, z), z);
+  return a;
+}
+
+function updateRabbit(a, dt, ctx) {
+  const r = a.rig, rnd = a.rnd;
+  const th = ctx.threatFor(a, 8, 11);
+  a.timer -= dt;
+  if (th && th.d < th.flee && a.state !== 'flee') { a.state = 'flee'; a.timer = 2.5 + rnd() * 2; a.fleeFrom = th; }
+  else if (th && th.d < th.flee + 6 && a.state !== 'flee' && a.state !== 'alert') { a.state = 'alert'; a.timer = 1.5 + rnd() * 1.5; }
+  if (a.state === 'flee' && a.timer < 0 && (!th || th.d > th.flee + 6)) { a.state = 'alert'; a.timer = 1 + rnd() * 2; }
+  if (a.state !== 'flee' && a.timer < 0) {
+    const k = rnd();
+    if (k < 0.55) { a.state = 'move'; a.target = pickNear(rnd, a.home.x, a.home.z, 0, 9, landOK); a.timer = 6 + rnd() * 6; }
+    else if (k < 0.75) { a.state = 'alert'; a.timer = 1.2 + rnd() * 2; }
+    else { a.state = 'graze'; a.timer = 2 + rnd() * 5; }
+  }
+  const moving = a.state === 'move' || a.state === 'flee';
+  const fast = a.state === 'flee';
+  if (a.state === 'move' && Math.hypot(a.target.x - a.p.x, a.target.z - a.p.z) < 0.4) { a.state = 'graze'; a.timer = 2 + rnd() * 4; }
+  // hops
+  if (a.hopT >= 0) {
+    a.hopT += dt / a.hopDur;
+    const tg = fast ? awayFrom(a, th || a.fleeFrom || a.p, 20) : a.target;
+    steer(a, tg.x, tg.z, a.hopDist / a.hopDur, dt, landOK, fast ? 9 : 6);
+    if (a.hopT >= 1) { a.hopT = -1; a.pause = fast ? 0.03 + rnd() * 0.05 : 0.2 + rnd() * 0.5; }
+  } else if (moving) {
+    a.pause -= dt;
+    if (a.pause <= 0) {
+      a.hopT = 0; a.hopDur = fast ? 0.27 : 0.36 + rnd() * 0.08; a.hopDist = fast ? 1.1 + rnd() * 0.4 : 0.3 + rnd() * 0.15;
+      a.hopH = fast ? 0.2 : 0.07; a.hopK = fast ? 1 : 0.55;
+    }
+  }
+  a.sit = ease(a.sit, a.state === 'alert' ? 1 : 0, 6, dt);
+  a.graze = ease(a.graze, a.state === 'graze' ? 1 : 0, 4, dt);
+  // pose
+  let lift = 0, pitch = 0, hind = 0, front = 0;
+  if (a.hopT >= 0) {
+    const p = a.hopT, s = Math.sin(Math.PI * p);
+    lift = a.hopH * s; pitch = -0.32 * Math.sin(TAU * p) * a.hopK;
+    hind = 1.1 * Math.sin(Math.PI * Math.min(1, p * 1.5)) * a.hopK; front = -0.8 * s * a.hopK;
+  }
+  pitch += -0.55 * a.sit + 0.15 * a.graze;
+  lift += 0.05 * a.sit;
+  r.body.position.y = 0.1 + lift;
+  r.body.rotation.x = pitch;
+  r.head.rotation.x = 0.4 * a.sit + 0.6 * a.graze + a.graze * 0.08 * Math.sin(ctx.t * 9 + a.phase);
+  r.head.rotation.y = 0.35 * Math.sin(ctx.t * 0.7 + a.phase) * (1 - a.graze) * (a.hopT < 0 ? 1 : 0);
+  for (const h of r.hind) h.rotation.x = hind + 0.55 * a.sit;
+  for (const f of r.front) f.rotation.x = front + 0.45 * a.sit;
+  r.root.position.set(a.p.x, heightAt(a.p.x, a.p.z), a.p.z);
+  r.root.rotation.y = a.yaw;
+}
+
+function updateFox(a, dt, ctx) {
+  const r = a.rig, rnd = a.rnd;
+  const th = ctx.threatFor(a, 14, 0);
+  a.timer -= dt;
+  if (th && th.d < 14 && a.state !== 'flee') { a.state = 'flee'; a.timer = 4 + rnd() * 2; a.fleeFrom = th; }
+  if (a.state === 'flee' && a.timer < 0 && (!th || th.d > 22)) { a.state = 'sit'; a.timer = 2 + rnd() * 2; }
+  if (a.state === 'trot' || a.state === 'sniff' || a.state === 'sit') {
+    // a rabbit nearby? stalk it
+    const prey = ctx.rabbits.find((b) => b.state !== 'flee' && Math.hypot(b.p.x - a.p.x, b.p.z - a.p.z) < 16);
+    if (prey && rnd() < dt * 0.25) { a.state = 'stalk'; a.prey = prey; a.timer = 6; }
+  }
+  if (a.state === 'stalk' && (a.timer < 0 || !a.prey)) { a.state = 'trot'; a.timer = 8; }
+  if (a.state === 'stalk' && Math.hypot(a.prey.p.x - a.p.x, a.prey.p.z - a.p.z) < 5) { a.state = 'chase'; a.timer = 3.5; }
+  if (a.state === 'chase' && a.timer < 0) { a.state = 'pounce'; a.timer = 0.7; a.pounceT = 0; }
+  if (a.state === 'pounce' && a.timer < 0) { a.state = 'sniff'; a.timer = 2 + rnd() * 2; }
+  if (a.timer < 0 && (a.state === 'trot' || a.state === 'sniff' || a.state === 'sit' || a.state === 'idle')) {
+    const k = rnd();
+    if (k < 0.6) { a.state = 'trot'; a.wp = (a.wp + 1 + Math.floor(rnd() * 2)) % a.route.length; a.timer = 25; }
+    else if (k < 0.85) { a.state = 'sniff'; a.timer = 2 + rnd() * 3; }
+    else { a.state = 'sit'; a.timer = 4 + rnd() * 5; }
+  }
+  let speed = 0, gait = GAIT.trot, stride = 0.55;
+  if (a.state === 'trot') {
+    const w = a.route[a.wp];
+    speed = 1.5;
+    if (Math.hypot(w.x - a.p.x, w.z - a.p.z) < 2) a.timer = 0;
+    steer(a, w.x, w.z, speed, dt, landOK, 2.5);
+  } else if (a.state === 'stalk') {
+    speed = 0.55; gait = GAIT.walk; stride = 0.4;
+    steer(a, a.prey.p.x, a.prey.p.z, speed, dt, landOK, 3);
+  } else if (a.state === 'chase') {
+    speed = 6.2; gait = GAIT.gallop; stride = 1.5;
+    steer(a, a.prey.p.x, a.prey.p.z, speed, dt, landOK, 5);
+  } else if (a.state === 'flee') {
+    speed = 6.5; gait = GAIT.gallop; stride = 1.5;
+    const tg = awayFrom(a, a.fleeFrom, 25);
+    steer(a, tg.x, tg.z, speed, dt, landOK, 5);
+  } else if (a.state === 'pounce') {
+    a.pounceT += dt / 0.7;
+    steer(a, a.p.x + Math.sin(a.yaw), a.p.z + Math.cos(a.yaw), 2.2, dt, landOK, 0);
+  }
+  a.speed = ease(a.speed, speed, 6, dt);
+  a.phase += (a.speed / stride) * TAU * dt;
+  const g = speed > 4 ? GAIT.gallop : gait;
+  const moving = a.speed > 0.15;
+  legGait(r.legs, a.phase, g.off, g.amp * Math.min(1, a.speed / 1.2), g.knee * Math.min(1, a.speed / 1.2));
+  const sitK = (a.sit = ease(a.sit, a.state === 'sit' ? 1 : 0, 4, dt));
+  const low = a.state === 'stalk' ? 1 : 0;
+  a.graze = ease(a.graze, a.state === 'sniff' ? 1 : 0, 4, dt);
+  let lift = moving ? Math.abs(Math.sin(a.phase)) * (speed > 4 ? 0.05 : 0.012) : 0, pitch = speed > 4 ? 0.08 * Math.sin(a.phase) : 0;
+  if (a.state === 'pounce') { const p = clamp(a.pounceT, 0, 1); lift += 0.45 * Math.sin(Math.PI * p); pitch += -0.5 + p * 1.1; }
+  r.body.position.y = 0.37 + lift - 0.06 * low - 0.1 * sitK;
+  r.body.rotation.x = pitch - 0.42 * sitK;
+  r.legs[2].upper.rotation.x += -0.9 * sitK; r.legs[3].upper.rotation.x += -0.9 * sitK;
+  r.legs[2].lower.rotation.x += 1.6 * sitK; r.legs[3].lower.rotation.x += 1.6 * sitK;
+  r.legs[0].upper.rotation.x += 0.35 * sitK; r.legs[1].upper.rotation.x += 0.35 * sitK;
+  r.head.rotation.x = 0.75 * a.graze + 0.25 * low + 0.3 * sitK + (a.state === 'pounce' ? 0.6 : 0);
+  r.head.rotation.y = (1 - a.graze) * 0.4 * Math.sin(ctx.t * 0.5 + a.phase * 0.1) * (moving ? 0.3 : 1);
+  r.tail.rotation.x = -0.15 + 0.1 * Math.sin(a.phase * 0.5) - 0.25 * low + 0.35 * sitK;
+  r.tail.rotation.y = 0.25 * Math.sin(ctx.t * 1.3 + a.phase * 0.25);
+  r.root.position.set(a.p.x, heightAt(a.p.x, a.p.z), a.p.z);
+  r.root.rotation.y = a.yaw;
+}
+
+function updateDeer(a, dt, ctx) {
+  const r = a.rig, rnd = a.rnd, herd = ctx.herd;
+  const th = ctx.threatFor(a, 18, 0);
+  a.timer -= dt;
+  if (th && th.d < 18 && a.state !== 'flee') { a.state = 'flee'; a.timer = 5 + rnd() * 2; a.fleeFrom = th; herd.alarm = ctx.t; }
+  else if (herd.alarm > ctx.t - 0.6 && a.state !== 'flee' && th) { a.state = 'flee'; a.timer = 5; a.fleeFrom = th; }
+  else if (th && th.d < 32 && a.state !== 'flee' && a.state !== 'alert') { a.state = 'alert'; a.timer = 2 + rnd() * 3; a.lookAt = th; }
+  if (a.state === 'flee' && a.timer < 0 && (!th || th.d > 30)) { a.state = 'alert'; a.timer = 2 + rnd() * 2; herd.x = a.p.x; herd.z = a.p.z; }
+  if (a.timer < 0 && a.state !== 'flee') {
+    const k = rnd();
+    a.drinking = false;
+    if (k < 0.5) { a.state = 'graze'; a.timer = 5 + rnd() * 10; }
+    else if (k < 0.85) { a.state = 'walk'; a.target = pickNear(rnd, herd.x, herd.z, 0, 7, landOK); a.timer = 15; }
+    else if (k < 0.93) { a.state = 'alert'; a.timer = 2 + rnd() * 2; a.lookAt = null; }
+    else { a.state = 'drink'; a.target = ctx.shoreNear(a.p.x, a.p.z); a.timer = 30; }
+  }
+  let speed = 0, gait = GAIT.walk, stride = 0.75;
+  if (a.state === 'walk' || a.state === 'drink') {
+    const d = Math.hypot(a.target.x - a.p.x, a.target.z - a.p.z);
+    speed = d > 0.4 ? 0.9 : 0;
+    if (d > 0.4) steer(a, a.target.x, a.target.z, speed, dt, (x, z) => landOK(x, z, a.state === 'drink' ? -0.05 : 0.1), 2);
+    else if (a.state === 'walk') { a.state = 'graze'; a.timer = 4 + rnd() * 8; }
+    else if (!a.drinking) { a.drinking = true; a.timer = 6 + rnd() * 5; }
+    if (a.state === 'drink' && a.drinking && a.timer < 0.1) { a.drinking = false; a.timer = 0; }
+    if (a.drinking && rnd() < dt * 0.6) addRipple(a.p.x + Math.sin(a.yaw) * 0.7, a.p.z + Math.cos(a.yaw) * 0.7, 0.35);
+  } else if (a.state === 'graze') {
+    if (rnd() < dt * 0.15) a.yaw += (rnd() - 0.5) * 0.8;
+  } else if (a.state === 'flee') {
+    speed = 8; gait = GAIT.gallop; stride = 2.6;
+    const tg = awayFrom(a, a.fleeFrom, 40);
+    steer(a, tg.x, tg.z, speed, dt, landOK, 3.5);
+  }
+  a.speed = ease(a.speed, speed, speed > a.speed ? 5 : 3, dt);
+  a.phase += (a.speed / stride) * TAU * dt;
+  const g = a.speed > 3 ? GAIT.gallop : gait;
+  const k = Math.min(1, a.speed / 0.8);
+  legGait(r.legs, a.phase, g.off, g.amp * k, g.knee * k);
+  const bound = smooth(3, 7, a.speed);
+  a.graze = ease(a.graze, a.state === 'graze' || a.drinking ? 1 : 0, 2.5, dt);
+  a.alert = ease(a.alert, a.state === 'alert' ? 1 : 0, 5, dt);
+  r.body.position.y = 0.78 + bound * 0.2 * Math.max(0, Math.sin(a.phase));
+  r.body.rotation.x = bound * 0.12 * Math.sin(a.phase + 0.6) + 0.05 * a.graze;
+  r.neck.rotation.x = 0.12 + 2.0 * a.graze - 0.32 * a.alert + bound * 0.35;
+  r.head.rotation.x = -0.95 * a.graze + 0.18 * a.alert + 0.07 * a.graze * Math.sin(ctx.t * 3 + a.phase);
+  let hy = 0.25 * Math.sin(ctx.t * 0.4 + a.phase * 0.05) * (1 - a.graze);
+  if (a.lookAt && a.alert > 0.1) hy = clamp(angDiff(a.yaw, Math.atan2(a.lookAt.x - a.p.x, a.lookAt.z - a.p.z)), -1.2, 1.2) * a.alert;
+  r.neck.rotation.y = hy * 0.6;
+  r.head.rotation.y = hy * 0.4;
+  r.root.position.set(a.p.x, heightAt(a.p.x, a.p.z), a.p.z);
+  r.root.rotation.y = a.yaw;
+}
+
+function updateWaterBird(a, dt, ctx) {
+  const r = a.rig, rnd = a.rnd, ok = waterOK(a.kind === 'swan' ? 0.55 : 0.3);
+  const th = ctx.threatFor(a, a.kind === 'swan' ? 6 : 8, 0);
+  a.timer -= dt;
+  const night = ctx.night > 0.6;
+  if (th && th.d < (a.kind === 'swan' ? 6 : 8) && a.state !== 'flee') { a.state = 'flee'; a.timer = 3 + rnd() * 2; a.fleeFrom = th; }
+  if (a.timer < 0) {
+    const k = rnd();
+    if (a.leader && a.leader.state !== 'flee') { a.state = 'follow'; a.timer = 5; }
+    else if (night && k < 0.7) { a.state = 'rest'; a.timer = 10 + rnd() * 10; }
+    else if (k < 0.55) { a.state = 'swim'; a.target = pickNear(rnd, a.p.x, a.p.z, 3, 14, ok); a.timer = 20; }
+    else if (k < 0.8 && a.kind === 'duck') { a.state = 'dabble'; a.timer = 1.5 + rnd() * 2.5; }
+    else if (k < 0.8) { a.state = 'feed'; a.timer = 3 + rnd() * 3; }
+    else { a.state = 'rest'; a.timer = 4 + rnd() * 6; }
+  }
+  let speed = 0;
+  if (a.state === 'swim') {
+    speed = a.kind === 'swan' ? 0.35 : 0.45;
+    if (Math.hypot(a.target.x - a.p.x, a.target.z - a.p.z) < 0.6) a.timer = 0;
+    else steer(a, a.target.x, a.target.z, speed, dt, ok, 1.2);
+  } else if (a.state === 'follow') {
+    const L = a.leader, tx = L.p.x - Math.sin(L.yaw) * 2.2 + Math.cos(L.yaw) * 0.8, tz = L.p.z - Math.cos(L.yaw) * 2.2 - Math.sin(L.yaw) * 0.8;
+    const d = Math.hypot(tx - a.p.x, tz - a.p.z);
+    speed = clamp(d * 0.4, 0, 0.6);
+    if (d > 0.3) steer(a, tx, tz, speed, dt, ok, 1.5);
+  } else if (a.state === 'flee') {
+    speed = a.kind === 'swan' ? 0.9 : 1.6;
+    const tg = awayFrom(a, a.fleeFrom, 15);
+    steer(a, tg.x, tg.z, speed, dt, ok, 3);
+  } else if (a.state === 'rest') {
+    a.yaw += Math.sin(ctx.t * 0.1 + a.phase) * 0.05 * dt;
+  }
+  a.speed = ease(a.speed, speed, 2, dt);
+  a.ripT -= dt * (0.4 + a.speed * 2);
+  if (a.ripT < 0 && (a.speed > 0.15 || a.state === 'dabble')) { addRipple(a.p.x, a.p.z, a.kind === 'swan' ? 0.5 : 0.3); a.ripT = 1.4; }
+  a.graze = ease(a.graze, a.state === 'dabble' || a.state === 'feed' ? 1 : 0, a.kind === 'duck' ? 7 : 3, dt);
+  const bob = 0.008 * Math.sin(ctx.t * 1.7 + a.phase);
+  if (a.kind === 'duck') {
+    r.body.rotation.x = 1.55 * a.graze;
+    r.body.position.y = -0.005 + bob - 0.03 * a.graze;
+    r.head.rotation.x = 0.25 * Math.sin(ctx.t * 4 + a.phase) * Math.min(1, a.speed * 3) * (1 - a.graze) + 0.15 * (a.state === 'rest' ? 1 : 0);
+    r.head.rotation.y = 0.5 * Math.sin(ctx.t * 0.6 + a.phase) * (1 - a.graze);
+  } else {
+    r.body.position.y = -0.02 + bob;
+    r.body.rotation.x = 0.03 * Math.sin(ctx.t * 0.8 + a.phase);
+    r.head.rotation.x = 1.9 * a.graze;
+    r.head.rotation.y = 0.25 * Math.sin(ctx.t * 0.3 + a.phase) * (1 - a.graze);
+  }
+  r.root.position.set(a.p.x, WL, a.p.z);
+  r.root.rotation.y = a.yaw;
+}
+
+function buildAnimals() {
+  const group = new THREE.Group();
+  const rnd = mulberry32(2024);
+  const list = [];
+  const place = (x, z, ok, r = 6) => { for (let i = 0; i < 60; i++) { const px = x + (rnd() * 2 - 1) * r, pz = z + (rnd() * 2 - 1) * r; if (ok(px, pz)) return [px, pz]; } return [x, z]; };
+  // rabbits
+  const homes = [[-14, 17], [-3, 24], [-9, -7], [-22, 6], [17, 21], [34, 12], [58, 14], [-14, -36], [70, -44], [8, 34]];
+  homes.forEach(([hx, hz]) => {
+    const [x, z] = place(hx, hz, landOK, 3);
+    const rig = makeRabbit();
+    const s = 0.9 + rnd() * 0.25;
+    rig.root.scale.setScalar(s);
+    group.add(rig.root);
+    const a = makeCritter('rabbit', rig, x, z, mulberry32(Math.floor(rnd() * 1e9)), { home: { x: hx, z: hz }, size: 0.28 * s });
+    list.push(a);
+  });
+  // a fox on its rounds
+  {
+    const g = foxGeo();
+    const rig = makeQuadruped(g, {
+      bodyY: 0.37, head: [0, 0.07, 0.3], tail: [0, 0.04, -0.31],
+      legs: [[0.055, -0.04, 0.2, true], [-0.055, -0.04, 0.2, true], [0.06, -0.02, -0.22, false], [-0.06, -0.02, -0.22, false]],
+      frontKnee: [0, -0.16, 0], hindKnee: [0, -0.15, 0.05],
+    });
+    group.add(rig.root);
+    const route = [[-40, -25], [-30, 25], [10, 45], [45, 28], [95, 2], [80, -46], [30, -48], [-8, -40]].map(([x, z]) => ({ x, z }));
+    const [x, z] = place(-30, 20, landOK, 4);
+    list.push(makeCritter('fox', rig, x, z, mulberry32(77), { route, wp: 1, state: 'trot', timer: 20, size: 0.45 }));
+  }
+  // roe deer: three does and a buck, grazing as a herd on the lake's north bank
+  const herd = { x: 38, z: 13, alarm: -10 };
+  for (let i = 0; i < 4; i++) {
+    const buck = i === 0;
+    const g = deerGeo(buck);
+    const rig = makeQuadruped(g, {
+      bodyY: 0.78, neck: [0, 0.1, 0.4], head: [0, 0.48, 0.24],
+      legs: [[0.09, -0.08, 0.3, true], [-0.09, -0.08, 0.3, true], [0.09, -0.04, -0.36, false], [-0.09, -0.04, -0.36, false]],
+      frontKnee: [0, -0.34, 0], hindKnee: [0, -0.3, 0.06],
+    });
+    const s = buck ? 1.04 : 0.9 + rnd() * 0.08;
+    rig.root.scale.setScalar(s);
+    group.add(rig.root);
+    const [x, z] = place(herd.x, herd.z, landOK, 6);
+    list.push(makeCritter('deer', rig, x, z, mulberry32(300 + i), { state: 'graze', timer: 2 + rnd() * 6, size: 0.7 }));
+  }
+  // mallards and a pair of swans on the water
+  const wok = waterOK(0.6);
+  let swanLead = null;
+  for (let i = 0; i < 7; i++) {
+    const kind = i < 5 ? 'duck' : 'swan';
+    const g = kind === 'duck' ? duckGeo(i % 2 === 0) : swanGeo();
+    const root = new THREE.Group();
+    const body = part(root, g.body, 0, 0, 0);
+    const head = part(body, g.head, 0, kind === 'duck' ? 0.07 : 0.13, kind === 'duck' ? 0.15 : 0.33);
+    group.add(root);
+    const [x, z] = kind === 'swan' ? place(62, -18, wok, 5) : place(44 + (i % 3) * 6, -14 + (i % 2) * 6, wok, 8);
+    const a = makeCritter(kind, { root, body, head }, x, z, mulberry32(500 + i), { state: 'swim', target: { x, z }, size: 0 });
+    if (kind === 'swan') { if (swanLead) a.leader = swanLead; else swanLead = a; }
+    list.push(a);
+  }
+  // shore points for the deer to drink from
+  const shore = [];
+  for (let i = 0; i < 90; i++) {
+    const ang = (i / 90) * TAU;
+    for (let r = 0.6; r < 1.3; r += 0.01) {
+      const x = LAKE.x + Math.cos(ang) * r * LAKE.ax, z = LAKE.z + Math.sin(ang) * r * LAKE.az;
+      if (waterDepth(x, z) < -0.06) { if (landOK(x, z, 0.05)) shore.push({ x, z }); break; }
+    }
+  }
+  const shoreNear = (x, z) => shore.reduce((b, s) => (Math.hypot(s.x - x, s.z - z) < Math.hypot(b.x - x, b.z - z) ? s : b), shore[0] || { x, z });
+  const rabbits = list.filter((a) => a.kind === 'rabbit'), foxes = list.filter((a) => a.kind === 'fox');
+  const ctx = { t: 0, night: 0, herd, rabbits, shoreNear, threat: null, threatFor: null };
+  // The nearest thing to be wary of: the visitor, and for rabbits also the fox.
+  ctx.threatFor = (a, playerR, foxR) => {
+    let best = null;
+    if (ctx.threat) {
+      const d = Math.hypot(ctx.threat.x - a.p.x, ctx.threat.z - a.p.z);
+      best = { x: ctx.threat.x, z: ctx.threat.z, d, flee: playerR * (ctx.threat.fast ? 1.4 : 1) };
+    }
+    if (foxR) for (const f of foxes) {
+      const d = Math.hypot(f.p.x - a.p.x, f.p.z - a.p.z);
+      if (d < foxR && (f.state === 'chase' || f.state === 'stalk' || d < foxR * 0.6) && (!best || d - foxR < best.d - best.flee)) best = { x: f.p.x, z: f.p.z, d, flee: foxR };
+    }
+    return best;
+  };
+  const UPDATE = { rabbit: updateRabbit, fox: updateFox, deer: updateDeer, duck: updateWaterBird, swan: updateWaterBird };
+  const pastures = [[38, 13], [62, 18], [90, -6], [72, -44], [24, -42], [-26, 30]];
+  herd.next = 50;
+  function update(dt, t, threat, night, cam) {
+    ctx.t = t; ctx.threat = threat; ctx.night = night;
+    herd.next -= dt;
+    if (herd.next < 0) { const p = pastures[Math.floor(rnd() * pastures.length)]; herd.x = p[0]; herd.z = p[1]; herd.next = 50 + rnd() * 40; }
+    for (const a of list) {
+      const far = Math.hypot(a.p.x - cam.x, a.p.z - cam.z);
+      a.rig.root.visible = far < 320;
+      UPDATE[a.kind](a, Math.min(dt, 0.05), ctx);
+    }
+  }
+  return { group, list, update };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1466,6 +2759,165 @@ function buildMotes() {
   const pts = new THREE.Points(g, mat);
   pts.frustumCulled = false;
   return pts;
+}
+
+// Butterflies by day: two hinged wing cards with painted patterns.
+function makeButterflyAtlas() {
+  const S = 512, cell = 256, c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d');
+  const P = [
+    { a: '#f6f3ea', b: '#36332c', s: '#2a2824' },   // a white
+    { a: '#e3701d', b: '#1d130c', s: '#f3ecd8' },   // a tortoiseshell
+    { a: '#7a98e6', b: '#28324e', s: '#eef2fd' },   // a blue
+    { a: '#f1d846', b: '#6a5414', s: '#e7922a' },   // a brimstone
+  ];
+  P.forEach((pat, v) => {
+    const ox = (v % 2) * cell, oy = Math.floor(v / 2) * cell;
+    for (const side of [1, -1]) {
+      g.save();
+      g.translate(ox + cell / 2, oy + cell / 2);
+      g.scale(side, 1);
+      const grad = g.createLinearGradient(0, 0, cell * 0.48, 0);
+      grad.addColorStop(0, pat.b); grad.addColorStop(0.18, pat.a); grad.addColorStop(0.85, pat.a); grad.addColorStop(1, pat.b);
+      g.fillStyle = grad;
+      g.beginPath(); // forewing
+      g.moveTo(4, -6); g.bezierCurveTo(40, -110, 110, -118, 122, -92); g.bezierCurveTo(118, -40, 70, -8, 4, 4); g.fill();
+      g.beginPath(); // hindwing
+      g.moveTo(4, 2); g.bezierCurveTo(70, 6, 100, 40, 84, 86); g.bezierCurveTo(50, 104, 14, 70, 4, 18); g.fill();
+      g.fillStyle = pat.s;
+      g.beginPath(); g.arc(84, -78, 9, 0, TAU); g.fill();
+      g.beginPath(); g.arc(58, 46, 7, 0, TAU); g.fill();
+      g.restore();
+    }
+    g.fillStyle = '#1a1612';
+    g.beginPath(); g.ellipse(ox + cell / 2, oy + cell / 2, 6, 48, 0, 0, TAU); g.fill();
+  });
+  const t = canvasTex(c);
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+}
+function buildButterflies(n) {
+  const g = new THREE.BufferGeometry();
+  // two quads hinged on the body (z axis); aSide = -1 left, +1 right
+  const pos = [], uv = [], side = [], idx = [];
+  for (const s of [-1, 1]) {
+    const b = pos.length / 3;
+    pos.push(0, 0, -0.5, s, 0, -0.5, s, 0, 0.5, 0, 0, 0.5);
+    uv.push(0.5, 0, 0.5 + 0.5 * s, 0, 0.5 + 0.5 * s, 1, 0.5, 1);
+    side.push(s, s, s, s);
+    if (s > 0) idx.push(b, b + 2, b + 1, b, b + 3, b + 2); else idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+  }
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(24).fill(0).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('aSide', new THREE.Float32BufferAttribute(side, 1));
+  g.setIndex(idx);
+  const rnd = mulberry32(909);
+  const off = new Float32Array(n * 2), ph = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const v = Math.floor(rnd() * 4); off[i * 2] = (v % 2) * 0.5; off[i * 2 + 1] = (1 - Math.floor(v / 2)) * 0.5; ph[i] = rnd() * TAU; }
+  g.setAttribute('aOff', new THREE.InstancedBufferAttribute(off, 2));
+  g.setAttribute('aPh', new THREE.InstancedBufferAttribute(ph, 1));
+  const mat = patch(new THREE.MeshLambertMaterial({ map: makeButterflyAtlas(), alphaTest: 0.5, side: THREE.DoubleSide }), {
+    key: 'butterfly', light: true,
+    uniforms: { uWrap: { value: 0.6 }, uTrans: { value: 0.6 }, uTransCol: { value: new THREE.Color(1, 0.9, 0.7) } },
+    vPars: 'attribute float aSide; attribute vec2 aOff; attribute float aPh;',
+    vUv: 'vMapUv = vMapUv * 0.5 + aOff;',
+    vBegin: 'float fa = 0.15 + 1.1 * abs(sin(uTime * 13.0 + aPh)); transformed.y = abs(position.x) * sin(fa); transformed.x = position.x * cos(fa);',
+  });
+  const mesh = new THREE.InstancedMesh(g, mat, n);
+  mesh.frustumCulled = false;
+  const homes = [], m = new THREE.Matrix4(), q = new THREE.Quaternion(), e3 = new THREE.Euler(0, 0, 0, 'YXZ'), sv = new V3(0.05, 0.05, 0.05), p = new V3();
+  for (let i = 0; i < n; i++) {
+    const h = i % 3 === 0 ? { x: LAKE.x - 30 + rnd() * 12, z: LAKE.z + 12 + rnd() * 10 } : HOT[Math.floor(rnd() * HOT.length)];
+    homes.push({ x: h.x + (rnd() - 0.5) * 8, z: h.z + (rnd() - 0.5) * 8, s: 0.6 + rnd() * 0.6, seed: rnd() * 100, last: new V3(), yaw: 0 });
+  }
+  function update(t, visible) {
+    mesh.visible = visible;
+    if (!visible) return;
+    homes.forEach((b, i) => {
+      const k = t * 0.09 * b.s + b.seed;
+      const x = b.x + 5 * nA(k, b.seed), z = b.z + 5 * nB(k + 7.7, b.seed);
+      const y = Math.max(heightAt(x, z), WL + 0.1) + 0.45 + 0.4 * nC(k * 2.3, b.seed) + 0.05 * Math.sin(t * 7 + b.seed);
+      p.set(x, y, z);
+      const dx = x - b.last.x, dz = z - b.last.z;
+      if (dx * dx + dz * dz > 1e-8) b.yaw = Math.atan2(dx, dz);
+      b.last.copy(p);
+      e3.set(-0.25 + 0.15 * Math.sin(t * 3 + i), b.yaw, 0.2 * Math.sin(t * 2.1 + i));
+      q.setFromEuler(e3);
+      mesh.setMatrixAt(i, m.compose(p, q, sv));
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+  return { mesh, update };
+}
+
+// Fireflies at night: blinking green-gold points along the shore, hedges and under the tree.
+function buildFireflies(n) {
+  const rnd = mulberry32(4242);
+  const pos = new Float32Array(n * 3), seed = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let x, z;
+    const k = rnd();
+    if (k < 0.55) { const a = rnd() * TAU, r = lerp(0.85, 1.25, rnd()); x = LAKE.x + Math.cos(a) * r * LAKE.ax; z = LAKE.z + Math.sin(a) * r * LAKE.az; }
+    else if (k < 0.8) { const a = rnd() * TAU, r = 3 + rnd() * 11; x = Math.cos(a) * r; z = Math.sin(a) * r; }
+    else { x = -40 + rnd() * 60; z = -50 + rnd() * 100; }
+    pos[i * 3] = x; pos[i * 3 + 1] = Math.max(heightAt(x, z), WL) + 0.3 + rnd() * 1.8; pos[i * 3 + 2] = z;
+    seed[i] = rnd();
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uTime: U.uTime, uNight: U.uNight, uScale: { value: innerHeight * pixelRatio } },
+    vertexShader: /* glsl */`
+      uniform float uTime; uniform float uScale; uniform float uNight;
+      attribute float aSeed; varying float vA;
+      void main() {
+        vec3 p = position;
+        float t = uTime * (0.18 + aSeed * 0.12);
+        p += vec3(sin(t + aSeed * 40.0) * 1.4, sin(t * 0.8 + aSeed * 17.0) * 0.45, cos(t * 0.9 + aSeed * 23.0) * 1.4);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float blink = pow(max(sin(uTime * (0.7 + aSeed * 0.9) + aSeed * 60.0), 0.0), 10.0);
+        vA = blink * uNight;
+        gl_PointSize = clamp(uScale * 0.03 / -mv.z, 1.5, 7.0);
+      }`,
+    fragmentShader: /* glsl */`
+      varying float vA;
+      void main() {
+        float a = smoothstep(0.5, 0.0, length(gl_PointCoord - 0.5));
+        gl_FragColor = vec4(vec3(0.72, 1.0, 0.32) * 7.0 * vA * a, 1.0);
+      }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const pts = new THREE.Points(g, mat);
+  pts.frustumCulled = false;
+  pts.userData.scale = mat.uniforms.uScale;
+  return pts;
+}
+
+// Bats at dusk, darting around the crown and over the water.
+function buildBats(birdMesh) {
+  const n = 5;
+  const mesh = new THREE.InstancedMesh(birdMesh.geometry, birdMesh.material, n);
+  mesh.frustumCulled = false;
+  const rnd = mulberry32(13);
+  const bats = Array.from({ length: n }, (_, i) => ({ a: rnd() * TAU, s: 0.9 + rnd() * 0.6, r: 7 + rnd() * 9, h: 5 + rnd() * 8, cx: i < 3 ? -1 : LAKE.x - 12, cz: i < 3 ? 0 : LAKE.z, seed: rnd() * 10 }));
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e3 = new THREE.Euler(0, 0, 0, 'YXZ'), sv = new V3(0.22, 0.22, 0.22), p = new V3(), p2 = new V3();
+  const at = (b, a, out) => out.set(b.cx + Math.cos(a) * b.r + 2.2 * Math.sin(a * 3.1 + b.seed), TREE_BASE + b.h + 2 * Math.sin(a * 2.3 + b.seed), b.cz + Math.sin(a) * b.r + 2.2 * Math.cos(a * 2.7 + b.seed));
+  function update(dt, visible) {
+    mesh.visible = visible;
+    if (!visible) return;
+    bats.forEach((b, i) => {
+      b.a += b.s * dt * 0.9;
+      at(b, b.a, p); at(b, b.a + 0.02, p2);
+      e3.set(0, Math.atan2(p2.x - p.x, p2.z - p.z), 0.4 * Math.sin(b.a * 5));
+      q.setFromEuler(e3);
+      mesh.setMatrixAt(i, m.compose(p, q, sv));
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+  return { mesh, update };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1614,26 +3066,26 @@ const GradeShader = {
 /* ------------------------------------------------------------------ */
 /*  Build everything                                                   */
 /* ------------------------------------------------------------------ */
-let swing, birds, controls, composer, godrays, grade, grass, sky, tree;
+let swing, birds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree;
 
 async function init() {
   await step('Painting the sky…');
   sky = buildSky();
   scene.add(sky);
+  camera.layers.enable(1); // grass and reeds live on layer 1, which the lake's reflection skips
 
-  const sun = new THREE.DirectionalLight(new THREE.Color(1.0, 0.6, 0.32), 4.6);
-  const sunTarget = new V3(-1.5, TREE_BASE + 6, 0);
-  sun.position.copy(sunTarget).addScaledVector(sunDir, 140);
-  sun.target.position.copy(sunTarget);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(Q.shadow, Q.shadow);
-  const sc = sun.shadow.camera;
-  sc.left = -15; sc.right = 15; sc.top = 13; sc.bottom = -12; sc.near = 60; sc.far = 400;
-  sun.shadow.bias = -0.0003;
-  sun.shadow.normalBias = 0.05;
-  scene.add(sun, sun.target);
-  const hemi = new THREE.HemisphereLight(new THREE.Color(0.62, 0.72, 0.95), new THREE.Color(0.32, 0.27, 0.2), 1.25);
-  scene.add(hemi);
+  sunLight = new THREE.DirectionalLight(new THREE.Color(1.0, 0.6, 0.32), 4.6);
+  sunLight.position.copy(SUN_TARGET).addScaledVector(sunDir, 140);
+  sunLight.target.position.copy(SUN_TARGET);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.set(Q.shadow, Q.shadow);
+  const sc = sunLight.shadow.camera;
+  sc.left = -16; sc.right = 16; sc.top = 16; sc.bottom = -14; sc.near = 60; sc.far = 400;
+  sunLight.shadow.bias = -0.0003;
+  sunLight.shadow.normalBias = 0.05;
+  scene.add(sunLight, sunLight.target);
+  hemiLight = new THREE.HemisphereLight(new THREE.Color(0.62, 0.72, 0.95), new THREE.Color(0.32, 0.27, 0.2), 1.25);
+  scene.add(hemiLight);
 
   await step('Shaping the land…');
   scene.add(buildTerrain());
@@ -1646,8 +3098,13 @@ async function init() {
   scene.add(tree.group);
 
   await step('Hanging the swing…');
-  swing = buildSwing(tree.attach, makeRope(), makeWood());
+  const woodTex = makeWood();
+  swing = buildSwing(tree.attach, makeRope(), woodTex);
   scene.add(swing.group);
+
+  await step('Filling the lake…');
+  lake = buildLake(woodTex);
+  scene.add(lake.group);
 
   await step('Sowing the meadow…');
   grass = buildGrass(Q.near, Q.far);
@@ -1655,13 +3112,21 @@ async function init() {
   scene.add(buildWoods());
   scene.add(buildShrubs());
 
+  await step('Waking the animals…');
+  animals = buildAnimals();
+  scene.add(animals.group);
   birds = buildBirds();
   scene.add(birds.mesh);
-  const motes = buildMotes();
+  bats = buildBats(birds.mesh);
+  scene.add(bats.mesh);
+  butterflies = buildButterflies(isMobile ? 16 : 28);
+  scene.add(butterflies.mesh);
+  fireflies = buildFireflies(isMobile ? 90 : 170);
+  scene.add(fireflies);
+  motes = buildMotes();
   scene.add(motes);
 
   await step('Letting the mist settle…');
-  // Post-processing
   const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: Q.samples });
   composer = new EffectComposer(renderer, rt);
   composer.setPixelRatio(pixelRatio);
@@ -1669,12 +3134,10 @@ async function init() {
   composer.addPass(new RenderPass(scene, camera));
   godrays = new GodRaysPass();
   composer.addPass(godrays);
-  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.32, 0.42, 2.6);
-  composer.addPass(bloom);
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.32, 0.42, 2.6));
   grade = new ShaderPass(GradeShader);
   composer.addPass(grade);
 
-  // Controls
   controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
   controls.dampingFactor = 0.06;
@@ -1686,22 +3149,16 @@ async function init() {
   controls.panSpeed = 0.6;
   controls.addEventListener('start', () => { tween = null; setPressed(null); });
 
-  // Sun numbers for the header
-  const elev = THREE.MathUtils.radToDeg(Math.asin(sunDir.y));
-  let az = THREE.MathUtils.radToDeg(Math.atan2(sunDir.x, -sunDir.z));
-  az = (az + 360 + 102) % 360; // put the view direction roughly east-southeast
-  $('sunInfo').textContent = `First frost · sun ${elev.toFixed(1)}° high, bearing ${Math.round(az)}°`;
-
-  const start = (location.hash || '#sunrise').slice(1);
-  goTo(VIEWS[start] ? start : 'sunrise', true);
-  // Testing aids: ?cam=x,y,z&look=x,y,z (relative to the tree base) and ?debug
+  setHour(startHour());
+  const start = viewFromHash();
+  goTo(start === 'walk' ? 'meadow' : start, true);
   if (params.has('cam') && params.has('look')) {
     const [cx, cy, cz] = params.get('cam').split(',').map(Number), [lx, ly, lz] = params.get('look').split(',').map(Number);
     camera.position.set(cx, TREE_BASE + cy, cz); controls.target.set(lx, TREE_BASE + ly, lz); controls.update(); setPressed(null);
   }
-  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass };
+  if (start === 'walk') enterWalk();
+  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
 
-  // Warm up shaders before revealing
   renderer.compile(scene, camera);
   composer.render(0.016);
   await nextFrame();
@@ -1711,10 +3168,52 @@ async function init() {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Time controls                                                      */
+/* ------------------------------------------------------------------ */
+function startHour() {
+  const v = params.get('time');
+  if (!v) return DEFAULT_HOUR;
+  const [h, m] = v.split(':').map(Number);
+  return Number.isFinite(h) ? clamp(h + (m || 0) / 60, 0, 23.99) : DEFAULT_HOUR;
+}
+let shownMinute = -1;
+function setHour(h) {
+  applyTime(h);
+  const m = Math.floor(TOD.hour * 60);
+  if (m === shownMinute) return;
+  shownMinute = m;
+  const hh = fmtHour(TOD.hour);
+  $('timeOut').textContent = hh;
+  const slider = $('time');
+  if (document.activeElement !== slider) slider.value = TOD.hour.toFixed(2);
+  slider.setAttribute('aria-valuetext', hh + ', ' + phaseName(TOD.hour).toLowerCase());
+  $('title').textContent = meadowName(TOD.hour);
+  const el = THREE.MathUtils.radToDeg(TOD.sunEl);
+  let info = hh + ' · ' + phaseName(TOD.hour);
+  if (el > 0.5) info += ` · sun ${Math.round(el)}° high`;
+  else if (TOD.night > 0.5) info += ' · moonlight';
+  if (U.uFrost.value > 0.5 && el < 25) info += ' · first frost';
+  $('sunInfo').textContent = info;
+}
+$('time').addEventListener('input', (e) => { setPlaying(false); setHour(+e.target.value); });
+const PLAY_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.6v10.8L13 8z"/></svg>';
+const PAUSE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h3v11H4zM9 2.5h3v11H9z"/></svg>';
+let playing = false;
+function setPlaying(on) {
+  playing = on;
+  const b = $('play');
+  b.setAttribute('aria-pressed', String(on));
+  b.setAttribute('aria-label', on ? 'Pause the passing of time' : 'Let the day pass');
+  b.innerHTML = on ? PAUSE_ICON : PLAY_ICON;
+}
+$('play').addEventListener('click', () => setPlaying(!playing));
+setPlaying(false);
+
+/* ------------------------------------------------------------------ */
 /*  Viewpoints                                                         */
 /* ------------------------------------------------------------------ */
 const VIEWS = {
-  sunrise: () => {
+  meadow: () => {
     const aspect = innerWidth / innerHeight;
     const k = clamp((aspect - 0.6) / 1.1, 0, 1);
     const target = new V3(lerp(-1.0, -13.5, k), TREE_BASE + lerp(6.2, 5.2, k), 0);
@@ -1732,6 +3231,12 @@ const VIEWS = {
     pos.y = heightAt(pos.x, pos.z) + 1.25;
     return { pos, target: new V3(0.6, TREE_BASE + 6.4, -4), fov: innerWidth / innerHeight < 0.9 ? 74 : 64 };
   },
+  lake: () => {
+    const portrait = innerWidth / innerHeight < 0.9;
+    const pos = new V3(89, 0, -11);
+    pos.y = heightAt(pos.x, pos.z) + 1.7;
+    return { pos, target: new V3(8, TREE_BASE + (portrait ? 3.2 : 2.6), -6), fov: portrait ? 62 : 44 };
+  },
   above: () => {
     const portrait = innerWidth / innerHeight < 0.9;
     const pos = new V3(-34, TREE_BASE + 15, 44);
@@ -1740,11 +3245,18 @@ const VIEWS = {
     return { pos, target, fov: portrait ? 60 : 50 };
   },
 };
+const VIEW_ALIAS = { sunrise: 'meadow' };
+function viewFromHash() {
+  let k = (location.hash || '#meadow').slice(1);
+  k = VIEW_ALIAS[k] || k;
+  return k === 'walk' || VIEWS[k] ? k : 'meadow';
+}
 let tween = null;
 function setPressed(name) {
   for (const k of Object.keys(VIEWS)) $('v-' + k).setAttribute('aria-pressed', String(k === name));
 }
 function goTo(name, instant = false) {
+  if (player.mode !== 'orbit') exitWalk();
   const v = VIEWS[name]();
   setPressed(name);
   if (instant || reducedMotion) {
@@ -1756,16 +3268,270 @@ function goTo(name, instant = false) {
   }
   tween = { t: 0, dur: 2.4, p0: camera.position.clone(), t0: controls.target.clone(), f0: camera.fov, p1: v.pos, t1: v.target, f1: v.fov };
 }
-for (const k of Object.keys(VIEWS)) {
-  $('v-' + k).addEventListener('click', () => {
-    goTo(k);
-    try { history.replaceState(null, '', '#' + k); } catch (e) { /* ignore */ }
-  });
-}
-addEventListener('hashchange', () => { const k = location.hash.slice(1); if (VIEWS[k] && controls) goTo(k); });
+const setHash = (k) => { try { history.replaceState(null, '', '#' + k); } catch (e) { /* ignore */ } };
+for (const k of Object.keys(VIEWS)) $('v-' + k).addEventListener('click', () => { goTo(k); setHash(k); });
+addEventListener('hashchange', () => {
+  const k = viewFromHash();
+  if (!controls) return;
+  if (k === 'walk') enterWalk(); else goTo(k);
+});
 
 /* ------------------------------------------------------------------ */
-/*  Interaction                                                        */
+/*  On foot: walking, running, jumping, swimming, sitting on the swing */
+/* ------------------------------------------------------------------ */
+const EYE = 1.62, SEAT_EYE = 0.74;
+const player = { mode: 'orbit', pos: new V3(), vel: new V3(), yaw: 0, pitch: 0, onGround: true, bob: 0, ripT: 0, jump: false, lastSeat: new V3(), seatVel: new V3(), speed: 0, swim: false, moved: false };
+const keys = new Set();
+const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 && isMobile;
+if (isTouch) document.body.classList.add('touch');
+const joy = { id: null, x: 0, y: 0, mag: 0, ox: 0, oy: 0 };
+let lookId = null, lookLast = null, lockFailed = false, mouseDrag = null;
+
+function groundAt(x, z) {
+  const g = heightAt(x, z);
+  return onJetty(x, z) ? Math.max(g, JETTY.top) : g;
+}
+function enterWalk() {
+  if (!controls) return;
+  if (player.mode === 'orbit') {
+    tween = null;
+    setPressed(null);
+    const c = camera.position;
+    let sx = c.x, sz = c.z;
+    if (Math.hypot(sx - ROAM.x, sz - ROAM.z) > ROAM.r + 15 || c.y - heightAt(sx, sz) > 6 || waterDepth(sx, sz) > 0.3) { sx = CAM_HOME.x; sz = CAM_HOME.z; }
+    player.pos.set(sx, groundAt(sx, sz), sz);
+    player.vel.set(0, 0, 0);
+    const dir = camera.getWorldDirection(new V3());
+    player.yaw = Math.atan2(-dir.x, -dir.z);
+    player.pitch = clamp(Math.asin(dir.y), -0.45, 0.45);
+  }
+  player.mode = 'walk';
+  player.moved = false;
+  controls.enabled = false;
+  camera.near = 0.08; camera.updateProjectionMatrix();
+  document.body.classList.add('walking');
+  $('walk').setAttribute('aria-pressed', 'true');
+  $('walkUI').hidden = false;
+  $('walkHelp').classList.remove('gone');
+  setHash('walk');
+  if (document.activeElement && document.activeElement !== canvas) document.activeElement.blur();
+  canvas.focus({ preventScroll: true });
+}
+function exitWalk() {
+  if (player.mode === 'orbit') return;
+  player.mode = 'orbit';
+  if (document.pointerLockElement) document.exitPointerLock();
+  keys.clear();
+  joy.id = null; joy.x = joy.y = joy.mag = 0; $('joy').classList.remove('on');
+  camera.near = 0.3; camera.updateProjectionMatrix();
+  const dir = camera.getWorldDirection(new V3());
+  controls.target.copy(camera.position).addScaledVector(dir, 6);
+  controls.enabled = true;
+  controls.update();
+  document.body.classList.remove('walking');
+  $('walk').setAttribute('aria-pressed', 'false');
+  $('walkUI').hidden = true;
+}
+$('walk').addEventListener('click', () => { if (player.mode === 'orbit') enterWalk(); else { exitWalk(); setHash(''); } });
+
+const nearSeat = () => {
+  const sp = swing.seatPos();
+  return Math.hypot(sp.x - player.pos.x, sp.z - player.pos.z) < 1.6 && Math.abs(sp.y - player.pos.y) < 1.6;
+};
+function aimAtSwing(maxD) {
+  ndc.set(0, 0);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObjects(swing.pickables, false)[0];
+  return hit && hit.distance < maxD;
+}
+function interact() {
+  if (player.mode === 'sit') return standUp(true);
+  if (player.mode !== 'walk') return;
+  if (nearSeat()) {
+    player.mode = 'sit';
+    player.yaw = Math.round(player.yaw / Math.PI) * Math.PI; // face along the swing
+    player.pitch = 0.05;
+    swing.seatPos(player.lastSeat);
+    $('walkHelp').classList.add('gone');
+  } else if (aimAtSwing(7)) swing.push();
+}
+function standUp(leap) {
+  const sp = swing.seatPos();
+  player.mode = 'walk';
+  player.pos.set(sp.x, Math.max(sp.y - 0.45, groundAt(sp.x, sp.z)), sp.z);
+  player.vel.copy(player.seatVel);
+  if (leap) player.vel.y += 3.2;
+  player.onGround = false;
+  // step forward off the seat so we don't land on it
+  player.pos.x += -Math.sin(player.yaw) * 0.35; player.pos.z += -Math.cos(player.yaw) * 0.35;
+}
+
+addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement && e.code.startsWith('Arrow')) return; // let sliders use arrow keys
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const walking = player.mode !== 'orbit';
+  if (!walking && ['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code) && !(e.target instanceof HTMLInputElement)) enterWalk();
+  if (player.mode === 'orbit') return;
+  keys.add(e.code);
+  if (e.code === 'Space') { e.preventDefault(); if (player.mode === 'sit') standUp(true); else player.jump = true; }
+  if (e.code === 'KeyE' && !e.repeat) interact();
+  if (e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+
+// Mouse look: pointer lock when the page allows it, otherwise drag to look.
+canvas.addEventListener('click', () => {
+  if (player.mode === 'orbit' || isTouch || lockFailed || document.pointerLockElement === canvas) return;
+  try {
+    const r = canvas.requestPointerLock();
+    if (r && r.catch) r.catch(() => { lockFailed = true; });
+  } catch (err) { lockFailed = true; }
+});
+document.addEventListener('pointerlockerror', () => { lockFailed = true; });
+document.addEventListener('pointerlockchange', () => {
+  const locked = document.pointerLockElement === canvas;
+  document.body.classList.toggle('locked', locked);
+  if (locked) $('walkHelp').classList.add('gone');
+});
+const look = (dx, dy, k) => {
+  player.yaw -= dx * k;
+  player.pitch = clamp(player.pitch - dy * k, -1.45, 1.45);
+};
+document.addEventListener('mousemove', (e) => {
+  if (player.mode === 'orbit') return;
+  if (document.pointerLockElement === canvas) look(e.movementX, e.movementY, 0.0022);
+  else if (mouseDrag) { look(e.clientX - mouseDrag.x, e.clientY - mouseDrag.y, 0.004); mouseDrag = { x: e.clientX, y: e.clientY }; }
+});
+// Touch: a floating stick under the left thumb, drag anywhere else to look.
+canvas.addEventListener('pointerdown', (e) => {
+  if (player.mode === 'orbit') return;
+  if (e.pointerType === 'mouse') { if (document.pointerLockElement !== canvas) mouseDrag = { x: e.clientX, y: e.clientY }; return; }
+  if (e.clientX < innerWidth * 0.45 && joy.id === null) {
+    joy.id = e.pointerId; joy.ox = e.clientX; joy.oy = e.clientY;
+    const j = $('joy'); j.style.left = e.clientX + 'px'; j.style.top = e.clientY + 'px'; j.classList.add('on');
+  } else if (lookId === null) { lookId = e.pointerId; lookLast = { x: e.clientX, y: e.clientY }; }
+  $('walkHelp').classList.add('gone');
+});
+addEventListener('pointermove', (e) => {
+  if (e.pointerId === joy.id) {
+    let dx = (e.clientX - joy.ox) / 56, dy = (e.clientY - joy.oy) / 56;
+    const m = Math.hypot(dx, dy);
+    if (m > 1) { dx /= m; dy /= m; }
+    joy.x = dx; joy.y = -dy; joy.mag = Math.min(1, m);
+    $('joy').firstElementChild.style.transform = `translate(${dx * 34}px, ${dy * 34}px)`;
+  } else if (e.pointerId === lookId) {
+    look(e.clientX - lookLast.x, e.clientY - lookLast.y, 0.0055);
+    lookLast = { x: e.clientX, y: e.clientY };
+  }
+});
+const endPointer = (e) => {
+  if (e.pointerId === joy.id) { joy.id = null; joy.x = joy.y = joy.mag = 0; $('joy').classList.remove('on'); $('joy').firstElementChild.style.transform = ''; }
+  if (e.pointerId === lookId) lookId = null;
+  if (e.pointerType === 'mouse') mouseDrag = null;
+};
+addEventListener('pointerup', endPointer);
+addEventListener('pointercancel', endPointer);
+$('jumpBtn').addEventListener('pointerdown', (e) => { e.preventDefault(); if (player.mode === 'sit') standUp(true); else player.jump = true; });
+$('actBtn').addEventListener('click', () => interact());
+
+function updateWalk(dt) {
+  const p = player;
+  let ix = 0, iz = 0;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) iz += 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) iz -= 1;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) ix -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) ix += 1;
+  ix += joy.x; iz += joy.y;
+  const im = Math.hypot(ix, iz);
+  if (im > 1) { ix /= im; iz /= im; }
+  if (im > 0.1 && !p.moved) { p.moved = true; setTimeout(() => $('walkHelp').classList.add('gone'), 2500); }
+  const run = keys.has('ShiftLeft') || keys.has('ShiftRight') || joy.mag > 0.86;
+  const onDeck = onJetty(p.pos.x, p.pos.z) && p.pos.y > JETTY.top - 0.3;
+  const depth = onDeck ? -1 : WL - heightAt(p.pos.x, p.pos.z);
+  const swimming = depth > 1.1;
+  let speed = swimming ? (run ? 2.4 : 1.6) : run ? 7.2 : 3.4;
+  if (!swimming && depth > 0) speed *= lerp(1, 0.4, clamp(depth / 1.1, 0, 1));
+  const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw), rx = Math.cos(p.yaw), rz = -Math.sin(p.yaw);
+  const wx = (fx * iz + rx * ix) * speed, wz = (fz * iz + rz * ix) * speed;
+  const grip = p.onGround || swimming ? 10 : 1.5;
+  p.vel.x += (wx - p.vel.x) * Math.min(1, grip * dt);
+  p.vel.z += (wz - p.vel.z) * Math.min(1, grip * dt);
+  if (swimming) {
+    const float = WL - EYE + 0.3 + 0.04 * Math.sin(U.uTime.value * 1.6);
+    p.vel.y = (float - p.pos.y) * 3;
+    p.onGround = false;
+  } else {
+    p.vel.y -= 18 * dt;
+    if (p.jump && p.onGround) { p.vel.y = 5.6; p.onGround = false; }
+  }
+  p.jump = false;
+  let nx = p.pos.x + p.vel.x * dt, nz = p.pos.z + p.vel.z * dt;
+  for (const [cx, cz, cr] of COLLIDERS) {
+    const dx = nx - cx, dz = nz - cz, d = Math.hypot(dx, dz), m = cr + 0.28;
+    if (d < m && d > 1e-5) { nx = cx + (dx / d) * m; nz = cz + (dz / d) * m; }
+  }
+  const bx = nx - ROAM.x, bz = nz - ROAM.z, bd = Math.hypot(bx, bz), BR = ROAM.r + 25;
+  if (bd > BR) { nx = ROAM.x + (bx / bd) * BR; nz = ROAM.z + (bz / bd) * BR; }
+  // can't climb onto the jetty from the water, or up a step taller than a knee
+  const gNew = groundAt(nx, nz);
+  if (gNew - p.pos.y > 0.55) { nx = p.pos.x; nz = p.pos.z; p.vel.x *= -0.2; p.vel.z *= -0.2; }
+  p.pos.x = nx; p.pos.z = nz;
+  p.pos.y += p.vel.y * dt;
+  const g = groundAt(p.pos.x, p.pos.z);
+  if (!swimming) {
+    if (p.pos.y <= g || (p.onGround && p.vel.y <= 0 && p.pos.y - g < 0.4)) { p.pos.y = g; p.vel.y = 0; p.onGround = true; }
+    else p.onGround = false;
+  } else if (p.pos.y < g) p.pos.y = g;
+  p.swim = swimming;
+  // ripples where we wade or swim
+  const sp = Math.hypot(p.vel.x, p.vel.z);
+  p.speed = sp;
+  p.ripT -= dt;
+  if (depth > 0.04 && p.ripT < 0 && (sp > 0.4 || swimming)) { addRipple(p.pos.x, p.pos.z, swimming ? 0.9 : 0.6); p.ripT = swimming ? 0.7 : 0.4; }
+  // camera
+  p.bob += sp * dt * 1.55;
+  const bobY = p.onGround ? Math.sin(p.bob * 2) * 0.035 * Math.min(1, sp / 3) : 0;
+  camera.position.set(p.pos.x, p.pos.y + EYE + bobY, p.pos.z);
+  camera.rotation.set(p.pitch, p.yaw, Math.sin(p.bob) * 0.006 * Math.min(1, sp / 3), 'YXZ');
+  const fov = 72 + (run && sp > 5 ? 7 : 0);
+  camera.fov = lerp(camera.fov, fov, 1 - Math.exp(-4 * dt));
+  camera.updateProjectionMatrix();
+  // prompts
+  const ns = nearSeat();
+  setPrompt(ns ? (isTouch ? 'Tap Sit to ride the swing' : 'Press E to sit on the swing') : '');
+  $('actBtn').hidden = !ns;
+  $('actBtn').textContent = 'Sit';
+}
+function updateSit(dt) {
+  const p = player, sp = swing.seatPos();
+  p.seatVel.copy(sp).sub(p.lastSeat).divideScalar(Math.max(dt, 1e-3));
+  p.lastSeat.copy(sp);
+  let pumpIn = 0;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) pumpIn += 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) pumpIn -= 1;
+  pumpIn += joy.y;
+  if (pumpIn > 0.1) swing.pump(pumpIn, dt);
+  else if (pumpIn < -0.1) swing.brake(dt * -pumpIn);
+  const up = swing.pivot.clone().sub(sp).normalize();
+  camera.position.copy(sp).addScaledVector(up, SEAT_EYE);
+  camera.rotation.set(p.pitch, p.yaw, 0, 'YXZ');
+  camera.fov = lerp(camera.fov, 74, 1 - Math.exp(-4 * dt));
+  camera.updateProjectionMatrix();
+  setPrompt(isTouch ? 'Push up on the stick to swing higher · Jump to leap off' : 'W to swing higher · S to slow · Space to leap off');
+  $('actBtn').hidden = false;
+  $('actBtn').textContent = 'Get off';
+}
+let promptText = null;
+function setPrompt(t) {
+  if (t === promptText) return;
+  promptText = t;
+  $('prompt').textContent = t;
+  $('prompt').classList.toggle('on', !!t);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Orbit-mode interaction                                             */
 /* ------------------------------------------------------------------ */
 $('push').addEventListener('click', () => swing && swing.push());
 if (reducedMotion) $('wind').value = 15;
@@ -1780,10 +3546,11 @@ canvas.addEventListener('pointerup', (e) => {
   const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
   downAt = null;
   if (moved > 6) return;
-  if (hitSwing(e)) swing.push();
+  if (player.mode === 'walk') { if (document.pointerLockElement === canvas && aimAtSwing(7)) swing.push(); return; }
+  if (player.mode === 'orbit' && hitSwing(e)) swing.push();
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (!swing || e.pointerType !== 'mouse' || e.buttons) return;
+  if (!swing || player.mode !== 'orbit' || e.pointerType !== 'mouse' || e.buttons) return;
   canvas.style.cursor = hitSwing(e) ? 'pointer' : '';
 });
 function hitSwing(e) {
@@ -1802,6 +3569,8 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight, false);
   if (composer) { composer.setPixelRatio(pixelRatio); composer.setSize(innerWidth, innerHeight); }
+  if (lake && lake.water.userData.resize) lake.water.userData.resize();
+  if (fireflies) fireflies.userData.scale.value = innerHeight * pixelRatio;
 });
 
 /* ------------------------------------------------------------------ */
@@ -1811,39 +3580,75 @@ const clock = new THREE.Clock();
 const sunWorld = new V3(), camFwd = new V3();
 let perf = { frames: 0, time: 0, checks: 0 };
 let stillFrames = params.has('still') ? +(params.get('still') || 3) : 0; // for screenshots: render a few frames, then stop
+let fishT = 4;
+const fishRnd = mulberry32(99);
+
+function updatePushers() {
+  const P = U.uPush.value;
+  let k = 0;
+  if (player.mode !== 'orbit') P[k++].set(player.pos.x, player.pos.y, player.pos.z, 0.75);
+  const cx = camera.position.x, cz = camera.position.z;
+  const near = animals.list.filter((a) => a.size > 0).sort((a, b) => ((a.p.x - cx) ** 2 + (a.p.z - cz) ** 2) - ((b.p.x - cx) ** 2 + (b.p.z - cz) ** 2));
+  for (const a of near) { if (k >= 4) break; P[k++].set(a.p.x, heightAt(a.p.x, a.p.z), a.p.z, a.size * 1.6); }
+  for (; k < 4; k++) P[k].set(0, -999, 0, 0);
+}
 
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05);
   U.uTime.value += dt;
   const t = U.uTime.value;
+  if (playing) setHour(TOD.hour + (dt * 24) / 240); // a day in four minutes
 
-  if (tween) {
-    tween.t += dt / tween.dur;
-    const e = tween.t >= 1 ? 1 : (tween.t < 0.5 ? 4 * tween.t ** 3 : 1 - Math.pow(-2 * tween.t + 2, 3) / 2);
-    camera.position.lerpVectors(tween.p0, tween.p1, e);
-    controls.target.lerpVectors(tween.t0, tween.t1, e);
-    camera.fov = lerp(tween.f0, tween.f1, e);
-    camera.updateProjectionMatrix();
-    if (tween.t >= 1) tween = null;
-  }
-  controls.update();
-  sky.position.copy(camera.position);
-  const gy = heightAt(camera.position.x, camera.position.z) + 0.3;
-  if (camera.position.y < gy) camera.position.y = gy;
+  if (player.mode === 'orbit') {
+    if (tween) {
+      tween.t += dt / tween.dur;
+      const e = tween.t >= 1 ? 1 : (tween.t < 0.5 ? 4 * tween.t ** 3 : 1 - Math.pow(-2 * tween.t + 2, 3) / 2);
+      camera.position.lerpVectors(tween.p0, tween.p1, e);
+      controls.target.lerpVectors(tween.t0, tween.t1, e);
+      camera.fov = lerp(tween.f0, tween.f1, e);
+      camera.updateProjectionMatrix();
+      if (tween.t >= 1) tween = null;
+    }
+    controls.update();
+    const gy = Math.max(heightAt(camera.position.x, camera.position.z), WL) + 0.3;
+    if (camera.position.y < gy) camera.position.y = gy;
+  } else if (player.mode === 'walk') updateWalk(dt);
 
   swing.update(dt, t, U.uWind.value);
+  if (player.mode === 'sit') updateSit(dt);
+  sky.position.copy(camera.position);
+
+  // life
+  const h = TOD.hour;
   birds.update(dt);
+  birds.mesh.visible = TOD.day > 0.4;
+  bats.update(dt, TOD.night > 0.25 && ((h > 19.9 && h < 23.2) || (h > 3.6 && h < 5.7)));
+  butterflies.update(t, h > 8.2 && h < 19.4);
+  let threat = null;
+  if (player.mode !== 'orbit') threat = { x: player.pos.x, z: player.pos.z, fast: player.speed > 4.5 };
+  else if (camera.position.y - heightAt(camera.position.x, camera.position.z) < 2.6) threat = { x: camera.position.x, z: camera.position.z, fast: false };
+  animals.update(dt, t, threat, TOD.night, camera.position);
+  updatePushers();
+  fishT -= dt;
+  if (fishT < 0) {
+    fishT = 3 + fishRnd() * 8;
+    const x = LAKE.x + (fishRnd() * 2 - 1) * 24, z = LAKE.z + (fishRnd() * 2 - 1) * 12;
+    if (waterDepth(x, z) > 0.8) addRipple(x, z, 1.1);
+  }
 
   // sun on screen for the god rays
-  sunWorld.copy(camera.position).addScaledVector(sunDir, 1000).project(camera);
+  const sd = U.uSunDir.value;
+  sunWorld.copy(camera.position).addScaledVector(sd, 1000).project(camera);
   camera.getWorldDirection(camFwd);
-  const facing = smooth(0.1, 0.45, camFwd.dot(sunDir));
+  const facing = smooth(0.1, 0.45, camFwd.dot(sd));
   const edge = 1 - smooth(1.05, 1.6, Math.max(Math.abs(sunWorld.x), Math.abs(sunWorld.y)));
-  godrays.on.value = facing * edge;
+  godrays.on.value = facing * edge * Math.min(1, TOD.rays * 2);
+  godrays.comp.uniforms.uRayGain.value = TOD.rays;
   godrays.sun.set(sunWorld.x * 0.5 + 0.5, sunWorld.y * 0.5 + 0.5);
   grade.uniforms.uTime.value = t;
 
   composer.render(dt);
+  if (window.__meadow) window.__frames = (window.__frames || 0) + 1;
 
   // adapt resolution if the device struggles
   perf.frames++; perf.time += dt;
@@ -1854,6 +3659,7 @@ function frame() {
       renderer.setPixelRatio(pixelRatio);
       composer.setPixelRatio(pixelRatio);
       composer.setSize(innerWidth, innerHeight);
+      if (lake.water.userData.resize) lake.water.userData.resize();
       if (pixelRatio <= 1.0 && grass) for (const l of grass.userData.layers) l.count = Math.floor(l.count * 0.7);
     }
     perf = { frames: 0, time: 0, checks: perf.checks + 1 };
