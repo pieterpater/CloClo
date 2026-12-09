@@ -112,6 +112,10 @@ body {
 .reticle { position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%; background: rgba(255, 250, 240, 0.85); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25); }
 .prompt { position: absolute; left: 50%; top: calc(50% + 34px); transform: translateX(-50%); margin: 0; padding: 7px 12px; border-radius: 10px; background: var(--glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border: 1px solid var(--edge); font-size: 0.78rem; white-space: nowrap; opacity: 0; transition: opacity 0.25s; }
 .prompt.on { opacity: 1; }
+.home-dir { position: absolute; left: 50%; top: calc(18px + env(safe-area-inset-top, 0px)); transform: translateX(-50%); margin: 0; padding: 6px 12px; border-radius: 999px; background: var(--glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border: 1px solid var(--edge); font-size: 0.74rem; letter-spacing: 0.02em; white-space: nowrap; color: var(--ink-soft); opacity: 0; transition: opacity 0.4s; font-variant-numeric: tabular-nums; }
+.home-dir.on { opacity: 1; }
+.home-dir .arrow { display: inline-block; color: var(--ink); font-weight: 600; }
+@media (max-width: 640px) { .home-dir { top: auto; bottom: calc(96px + env(safe-area-inset-bottom, 0px)); } }
 .walk-help { position: absolute; left: 50%; top: 24%; transform: translateX(-50%); width: min(26rem, calc(100vw - 48px)); box-sizing: border-box; padding: 14px 18px; border-radius: 14px; background: var(--glass); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border: 1px solid var(--edge); text-align: center; font-size: 0.8rem; line-height: 1.55; color: var(--ink-soft); transition: opacity 0.6s; }
 .walk-help strong { display: block; margin-bottom: 4px; font: italic 400 1.35rem/1.1 var(--f-display); color: var(--ink); }
 .walk-help.gone { opacity: 0; }
@@ -191,6 +195,7 @@ body.locked .walk-help { opacity: 0; }
 
 <div id="walkUI" class="walk-ui" hidden>
   <div class="reticle" aria-hidden="true"></div>
+  <p id="homeDir" class="home-dir" aria-live="off"><span class="arrow" aria-hidden="true">&#8593;</span> <span class="txt"></span></p>
   <p id="prompt" class="prompt" aria-live="polite"></p>
   <div id="walkHelp" class="walk-help">
     <strong>On foot</strong>
@@ -214,7 +219,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 
 /* ------------------------------------------------------------------ */
@@ -291,9 +296,9 @@ const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
 const qp = params.get('q');
 const tierIndex = qp === 'low' ? 0 : qp === 'mid' ? 1 : qp === 'high' ? 2 : (isMobile ? 0 : 2);
 const TIERS = [
-  { near: 14000, far: 12000, leaves: 0.8, shadow: 2048, pr: 1.0, samples: 0, reflect: 0 },
-  { near: 21000, far: 19000, leaves: 0.9, shadow: 2048, pr: 1.25, samples: 4, reflect: 0.35 },
-  { near: 32000, far: 30000, leaves: 1.0, shadow: 4096, pr: 1.25, samples: 4, reflect: 0.5 },
+  { near: 14000, far: 12000, leaves: 0.8, shadow: 2048, pr: 1.0, samples: 0, reflect: 0, gn: 6, gm: 1.8, gr: 0.72, woods: 2600, leafy: 55 },
+  { near: 21000, far: 19000, leaves: 0.9, shadow: 2048, pr: 1.25, samples: 4, reflect: 0.35, gn: 9, gm: 2.4, gr: 0.86, woods: 3400, leafy: 75 },
+  { near: 32000, far: 30000, leaves: 1.0, shadow: 4096, pr: 1.25, samples: 4, reflect: 0.5, gn: 12, gm: 3, gr: 1, woods: 4200, leafy: 95 },
 ];
 const Q = TIERS[tierIndex];
 
@@ -301,8 +306,11 @@ const Q = TIERS[tierIndex];
 /*  Terrain height (shared by the mesh, grass, trees and camera)       */
 /* ------------------------------------------------------------------ */
 const nA = perlin(101), nB = perlin(202), nC = perlin(303), nD = perlin(404), nE = perlin(505);
+// noises for the wider world beyond the home valley
+const nW1 = perlin(611), nW2 = perlin(722), nW3 = perlin(833), nW4 = perlin(944), nW5 = perlin(1055);
 
-function baseHeight(x, z) {
+// Home: the meadow around the tree, the misty valley below it and the ring of hills beyond.
+function homeHeight(x, z) {
   // Soft undulations of the meadow, rising a little towards the viewer.
   let h = fbm(nA, x * 0.0065, z * 0.0065, 3) * 2.4 + nB(x * 0.035, z * 0.035) * 0.32;
   h += 0.03 * clamp(z, -80, 70);
@@ -320,14 +328,51 @@ function baseHeight(x, z) {
   return h;
 }
 
-// A lake east of the tree: a bowl pressed into the meadow, with a flat beach and a soft bank.
-const LAKE = { x: 50, z: -15, ax: 36, az: 22 };
-function lakeQ(x, z) {
-  const dx = (x - LAKE.x) / LAKE.ax, dz = (z - LAKE.z) / LAKE.az;
-  const a = Math.atan2(dz, dx);
-  const wob = 1 + 0.1 * Math.sin(2 * a + 0.7) + 0.07 * Math.sin(3 * a + 2.1) + 0.04 * Math.sin(5 * a + 0.3);
-  return Math.hypot(dx, dz) / wob;
+// The rest of the world goes on for ever: meadow plateaus at the same height as home, cut by
+// misty valleys, rolling downs, and here and there a range of high ridges.
+function worldHeight(x, z) {
+  let h = fbm(nA, x * 0.0065, z * 0.0065, 3) * 2.4 + nB(x * 0.035, z * 0.035) * 0.32;
+  const wx = x + 120 * nW4(x * 0.0017, z * 0.0017), wz = z + 120 * nW4(x * 0.0017 + 7.7, z * 0.0017 + 3.3);
+  // long winding valleys where a low noise crosses zero
+  const v = Math.abs(fbm(nW1, wx * 0.00042, wz * 0.00042, 3));
+  const val = 1 - smooth(0.016, 0.055, v);
+  h -= 56 * val;
+  h += 9 * fbm(nW2, x * 0.0032, z * 0.0032, 2) * (1 - 0.6 * val);
+  const m = smooth(0.06, 0.24, fbm(nW3, x * 0.00021 + 1.7, z * 0.00021 + 8.2, 2));
+  if (m > 0) {
+    const r = ridged(nD, x * 0.00052 + 3.1, z * 0.00052 - 1.7, 5);
+    const big = 0.5 + 0.5 * nE(x * 0.00025, z * 0.00025);
+    h += m * (24 + 360 * r * (0.5 + 0.95 * big));
+  }
+  return h;
 }
+const HOME_C = { x: 0, z: -30 }, HOME_R0 = 2300, HOME_R1 = 4200;
+function baseHeight(x, z) {
+  const d = Math.hypot(x - HOME_C.x, z - HOME_C.z);
+  if (d < HOME_R0) return homeHeight(x, z);
+  const w = smooth(HOME_R0, HOME_R1, d);
+  return w >= 1 ? worldHeight(x, z) : lerp(homeHeight(x, z), worldHeight(x, z), w);
+}
+
+// Lakes: bowls pressed into the land, with a flat beach and a soft bank. The one beside the tree
+// is placed by hand; beyond the home valley about half the squares of a coarse grid hold one.
+function makeLake(x, z, ax, az, rot, ph, deep) {
+  return { x, z, ax, az, rot, c: Math.cos(rot), s: Math.sin(rot), ph, deep, wl: 0, R: 1.65 * Math.max(ax, az) };
+}
+const lakeWob = (L, a) => 1 + 0.1 * Math.sin(2 * a + L.ph[0]) + 0.07 * Math.sin(3 * a + L.ph[1]) + 0.04 * Math.sin(5 * a + L.ph[2]);
+function lakeQOf(L, x, z) {
+  const dx = x - L.x, dz = z - L.z;
+  const u = (dx * L.c + dz * L.s) / L.ax, v = (-dx * L.s + dz * L.c) / L.az;
+  return Math.hypot(u, v) / lakeWob(L, Math.atan2(v, u));
+}
+// a point on the lake's outline (q = 1 scaled by k), in world space
+function lakeEdge(L, a, k) {
+  const r = k * lakeWob(L, a), u = Math.cos(a) * r * L.ax, v = Math.sin(a) * r * L.az;
+  return [L.x + u * L.c - v * L.s, L.z + u * L.s + v * L.c];
+}
+const LAKE = makeLake(50, -15, 36, 22, 0, [0.7, 2.1, 0.3], 3.0);
+LAKE.home = true;
+const lakeQ = (x, z) => lakeQOf(LAKE, x, z);
 const WL = (() => {
   let lo = 1e9;
   for (let i = 0; i < 720; i++) {
@@ -339,17 +384,76 @@ const WL = (() => {
   }
   return lo - 0.28;
 })();
+LAKE.wl = WL;
+
+const LAKE_CELL = 560;
+const lakeCells = new Map();
+function cellLake(i, j) {
+  const key = (i + 40000) * 80000 + (j + 40000);
+  let L = lakeCells.get(key);
+  if (L !== undefined) return L;
+  L = null;
+  const r = mulberry32(Math.floor(hash2i(i, j, 911) * 4294967296));
+  if (r() < 0.6) {
+    const x = (i + 0.25 + 0.5 * r()) * LAKE_CELL, z = (j + 0.25 + 0.5 * r()) * LAKE_CELL;
+    const ax = 18 + 48 * Math.pow(r(), 1.4), az = ax * (0.45 + 0.4 * r());
+    const cand = makeLake(x, z, ax, az, r() * Math.PI, [r() * TAU, r() * TAU, r() * TAU], 1.7 + ax / 28);
+    if (Math.hypot(x - LAKE.x, z - LAKE.z) > 1250) {
+      // only where the ground around it is level enough to hold water
+      let lo = Infinity, hi = -Infinity;
+      for (let k = 0; k < 40; k++) {
+        const [ex, ez] = lakeEdge(cand, (k / 40) * TAU, 1.12);
+        const h = baseHeight(ex, ez);
+        lo = Math.min(lo, h); hi = Math.max(hi, h);
+      }
+      if (hi - lo < 7) { cand.wl = lo - 0.28; cand.id = key; L = cand; }
+    }
+  }
+  lakeCells.set(key, L);
+  return L;
+}
+// The lake whose bowl (q < 1.35) might contain this point, if any.
+function lakeAt(x, z) {
+  if (Math.abs(x - LAKE.x) < 62 && Math.abs(z - LAKE.z) < 38) return LAKE;
+  const L = cellLake(Math.floor(x / LAKE_CELL), Math.floor(z / LAKE_CELL));
+  return L && Math.abs(x - L.x) < L.R && Math.abs(z - L.z) < L.R ? L : null;
+}
+// Every lake whose centre lies within r of a point.
+function lakesNear(x, z, r) {
+  const out = [];
+  if (Math.hypot(x - LAKE.x, z - LAKE.z) < r) out.push(LAKE);
+  const i0 = Math.floor((x - r) / LAKE_CELL), i1 = Math.floor((x + r) / LAKE_CELL);
+  const j0 = Math.floor((z - r) / LAKE_CELL), j1 = Math.floor((z + r) / LAKE_CELL);
+  for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+    const L = cellLake(i, j);
+    if (L && Math.hypot(x - L.x, z - L.z) < r) out.push(L);
+  }
+  return out;
+}
+
 function heightAt(x, z) {
   let h = baseHeight(x, z);
-  const q = lakeQ(x, z);
-  if (q < 1.35) {
-    const bank = WL + 0.32 + 0.06 * nB(x * 0.21, z * 0.21);
-    const bowl = bank - 3.0 * smooth(0.98, 0.3, q) - 0.25 * nB(x * 0.06 + 4.1, z * 0.06) * smooth(0.95, 0.6, q);
-    h = lerp(bowl, h, smooth(1.0, 1.35, q));
+  const L = lakeAt(x, z);
+  if (L) {
+    const q = lakeQOf(L, x, z);
+    if (q < 1.35) {
+      const bank = L.wl + 0.32 + 0.06 * nB(x * 0.21, z * 0.21);
+      const bowl = bank - L.deep * smooth(0.98, 0.3, q) - 0.25 * nB(x * 0.06 + 4.1, z * 0.06) * smooth(0.95, 0.6, q);
+      h = lerp(bowl, h, smooth(1.0, 1.35, q));
+      if (!L.home && q > 0.98) h = Math.max(h, L.wl + 0.14); // a low bank on the downhill side
+    }
   }
   return h;
 }
-const waterDepth = (x, z) => WL - heightAt(x, z);
+// Depth of water at a point: positive in a lake, negative (height above the water) on its banks,
+// and a large negative number away from any lake.
+function waterDepth(x, z) {
+  const L = lakeAt(x, z);
+  if (!L) return -50;
+  const d = L.wl - heightAt(x, z);
+  return L.home || lakeQOf(L, x, z) < 1.0 ? d : Math.min(d, -0.05);
+}
+const waterLevelAt = (x, z) => { const L = lakeAt(x, z); return L ? L.wl : -1e9; };
 // A small wooden jetty runs out from the west shore.
 const JETTY = { x0: 16.4, x1: 28.6, z: -13, hw: 0.8, top: WL + 0.62 };
 const onJetty = (x, z, m = 0) => x > JETTY.x0 - m && x < JETTY.x1 + m && Math.abs(z - JETTY.z) < JETTY.hw + m;
@@ -413,6 +517,7 @@ const U = {
   uFogBase: { value: TREE_BASE - 14 },
   uHaze: { value: 0.0003 },
   uTreeXZ: { value: new THREE.Vector2(-0.5, -0.3) },
+  uClearXZ: { value: new THREE.Vector2(-0.5, -0.3) }, // the mist thins around here: the tree, or wherever you walk
   uFrost: { value: 1 },
   uFrostAxis: { value: new THREE.Vector2(-sunDir.x, -sunDir.z).normalize() },
   uWaterLevel: { value: WL },
@@ -516,7 +621,7 @@ function applyTime(h) {
   if (sunLight) {
     L3(A.light, B.light, sunLight.color);
     sunLight.intensity = TOD.lightI;
-    sunLight.position.copy(SUN_TARGET).addScaledVector(dir, 140);
+    placeSun();
     L3(A.hs, B.hs, hemiLight.color);
     L3(A.hg, B.hg, hemiLight.groundColor);
     hemiLight.intensity = L(A.hi, B.hi);
@@ -542,6 +647,7 @@ uniform float uFogFalloff;
 uniform float uFogBase;
 uniform float uHaze;
 uniform vec2 uTreeXZ;
+uniform vec2 uClearXZ;
 uniform vec3 uLightDir;
 uniform vec3 uMoonDir;
 uniform vec3 uMoonCol;
@@ -651,8 +757,8 @@ vec3 applyAtmo(vec3 col, vec3 wp) {
   float b = uFogFalloff;
   float k = b * rd.y;
   float integ = abs(k) > 1e-5 ? (1.0 - exp(-k * dist)) / k : dist;
-  float base = uFogDensity * exp(-b * (ro.y - uFogBase));
-  base *= mix(0.2, 1.0, smoothstep(45.0, 210.0, length(wp.xz - uTreeXZ)));
+  float base = uFogDensity * exp(-b * max(ro.y - uFogBase, -12.0)); // down in a valley the mist is thick, but not a wall
+  base *= mix(0.2, 1.0, smoothstep(45.0, 210.0, length(wp.xz - uClearXZ)));
   float wisp = 0.45 + 0.9 * vnoise(wp.xz * 0.0045 + vec2(uTime * 0.006, uTime * 0.0025)) + 0.35 * vnoise(wp.xz * 0.019 - uTime * 0.012);
   float tau = base * integ * wisp + uHaze * dist;
   float f = 1.0 - exp(-tau);
@@ -900,42 +1006,20 @@ function buildSky() {
 /* ------------------------------------------------------------------ */
 /*  Terrain                                                            */
 /* ------------------------------------------------------------------ */
-function buildTerrain() {
-  // Rings about half a metre apart out to the lake's far shore, then opening up towards the horizon.
-  const NR = 400, NA = 440, RMAX = 6200;
-  const radius = (i) => i * 0.5 + RMAX * Math.pow(i / NR, 8);
-  const pos = new Float32Array((1 + NR * NA) * 3);
-  pos[0] = 0; pos[1] = heightAt(0, 0); pos[2] = 0;
-  let k = 3;
-  for (let i = 1; i <= NR; i++) {
-    const r = radius(i);
-    for (let j = 0; j < NA; j++) {
-      const a = (j / NA) * TAU, x = Math.cos(a) * r, z = Math.sin(a) * r;
-      pos[k++] = x; pos[k++] = heightAt(x, z); pos[k++] = z;
-    }
-  }
-  const idx = [];
-  for (let j = 0; j < NA; j++) idx.push(0, 1 + ((j + 1) % NA), 1 + j);
-  for (let i = 1; i < NR; i++) {
-    const a0 = 1 + (i - 1) * NA, b0 = 1 + i * NA;
-    for (let j = 0; j < NA; j++) {
-      const j1 = (j + 1) % NA;
-      idx.push(a0 + j, a0 + j1, b0 + j, a0 + j1, b0 + j1, b0 + j);
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-
-  const mat = patch(new THREE.MeshLambertMaterial({ color: 0xffffff }), {
+// The ground is drawn in square chunks of 65 x 65 vertices, a metre apart under your feet and
+// hundreds of metres apart on the horizon. Chunks are made a few per frame as you move; the visible set
+// only changes once every chunk it needs is ready, so there are never holes. Skirts hide the seams
+// where a fine chunk meets a coarse one.
+const CH = { n: 64, min: 64, levels: 9, k: 1.0, view: 13000 };
+function groundMaterial() {
+  return patch(new THREE.MeshLambertMaterial({ color: 0xffffff }), {
     key: 'ground',
     light: true,
     defines: '#define TRANS_MASK vSheen\n',
     uniforms: { uWrap: { value: 0.45 }, uTrans: { value: 0.6 }, uTransCol: { value: new THREE.Color(1.0, 0.78, 0.42) } },
-    vPars: 'varying float vSheen;',
-    vBegin: 'vSheen = smoothstep(12.0, 80.0, distance((modelMatrix * vec4(transformed, 1.0)).xyz, cameraPosition)) * (1.0 - smoothstep(300.0, 900.0, length(transformed.xz)));',
-    fPars: 'varying float vSheen;',
+    vPars: 'varying float vSheen; attribute float aLakeY; varying float vLakeY;',
+    vBegin: 'vLakeY = aLakeY; { float dS = distance((modelMatrix * vec4(transformed, 1.0)).xyz, cameraPosition); vSheen = smoothstep(12.0, 80.0, dS) * (1.0 - smoothstep(300.0, 900.0, dS)); }',
+    fPars: 'varying float vSheen; varying float vLakeY;',
     fColor: /* glsl */`
       vec3 wp = vWorldPos;
       float camD = distance(wp, cameraPosition);
@@ -947,12 +1031,12 @@ function buildTerrain() {
       vec3 olive = vec3(0.055, 0.06, 0.02);
       vec3 straw = vec3(0.21, 0.15, 0.055);
       vec3 russet = vec3(0.19, 0.095, 0.035);
-      float dry = smoothstep(0.4, 0.75, n1 + 0.2 * (1.0 - smoothstep(-70.0, 8.0, wp.z)));
+      float dry = smoothstep(0.4, 0.75, n1 + 0.2 * (1.0 - smoothstep(-70.0, 8.0, wp.z)) * (1.0 - smoothstep(300.0, 600.0, rr)));
       vec3 c = mix(lush, olive, smoothstep(0.25, 0.75, n2));
       c = mix(c, mix(straw, russet, smoothstep(0.35, 0.8, n2)), dry * 0.6);
       float streak = vnoise(vec2(wp.x * 0.08, wp.z * 0.5)) * vnoise(wp.xz * 0.9);
       c *= 0.8 + 0.45 * streak * smoothstep(15.0, 60.0, camD);
-      c *= 1.0 + 0.7 * smoothstep(35.0, 110.0, camD) * (1.0 - smoothstep(250.0, 600.0, rr));
+      c *= 1.0 + 0.7 * smoothstep(35.0, 110.0, camD) * (1.0 - smoothstep(250.0, 600.0, camD));
       c *= 0.82 + 0.36 * n3;
       // frost in the long shadow the tree casts at sunrise; it melts by mid-morning
       vec2 ax = uFrostAxis;
@@ -962,7 +1046,7 @@ function buildTerrain() {
       frost *= (1.0 - smoothstep(45.0, 80.0, rr)) * uFrost;
       c = mix(c, vec3(0.16, 0.19, 0.21), frost * (0.25 + 0.3 * n3));
       // the lake: a darker wet margin, then silt and sand under the water with moving caustics
-      float lakeY = wp.y - uWaterLevel;
+      float lakeY = vLakeY; // height above the nearest lake's water
       float wet = 1.0 - smoothstep(0.04, 0.34, lakeY);
       c = mix(c, c * 0.62 + vec3(0.016, 0.013, 0.008), wet);
       float under = 1.0 - smoothstep(-0.06, 0.02, lakeY);
@@ -980,7 +1064,7 @@ function buildTerrain() {
       float dT = length(wp.xz - uTreeXZ);
       c = mix(vec3(0.07, 0.05, 0.035), c, smoothstep(0.7, 2.2, dT + n2 * 0.6));
       // farmland and woods further away
-      float far = smoothstep(180.0, 700.0, rr);
+      float far = smoothstep(180.0, 700.0, camD);
       float fields = fbm3(wp.xz * 0.004);
       vec3 farC = mix(vec3(0.06, 0.075, 0.025), vec3(0.15, 0.115, 0.05), smoothstep(0.4, 0.65, fields));
       float woods = smoothstep(0.55, 0.62, fbm3(wp.xz * 0.0021 + 4.0));
@@ -990,9 +1074,114 @@ function buildTerrain() {
     `,
     fAO: CANOPY_AO,
   });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  return mesh;
+}
+
+function buildTerrain() {
+  const mat = groundMaterial();
+  const group = new THREE.Group();
+  const N1 = CH.n + 1, NE = CH.n + 3;
+  const idx = [];
+  for (let j = 0; j < CH.n; j++) for (let i = 0; i < CH.n; i++) {
+    const a = j * N1 + i, b = a + 1, c = a + N1, d = c + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+  const edges = [
+    Array.from({ length: N1 }, (_, i) => i), Array.from({ length: N1 }, (_, i) => CH.n * N1 + i),
+    Array.from({ length: N1 }, (_, j) => j * N1), Array.from({ length: N1 }, (_, j) => j * N1 + CH.n),
+  ];
+  const skirtSrc = [];
+  let sk = N1 * N1;
+  for (const e of edges) {
+    for (let k = 0; k < N1; k++) skirtSrc.push(e[k]);
+    for (let k = 0; k < CH.n; k++) {
+      const t0 = e[k], t1 = e[k + 1], s0 = sk + k, s1 = s0 + 1;
+      idx.push(t0, t1, s0, t1, s1, s0, t0, s0, t1, t1, s0, s1); // both windings
+    }
+    sk += N1;
+  }
+  const NV = sk;
+  const index = new THREE.BufferAttribute(new Uint16Array(idx), 1);
+  const hs = new Float32Array(NE * NE);
+
+  function build(level, ix, iz) {
+    const size = CH.min * 2 ** level, step = size / CH.n, x0 = ix * size, z0 = iz * size;
+    for (let j = 0; j < NE; j++) for (let i = 0; i < NE; i++) hs[j * NE + i] = heightAt(x0 + (i - 1) * step, z0 + (j - 1) * step);
+    const pos = new Float32Array(NV * 3), nor = new Float32Array(NV * 3), lk = new Float32Array(NV);
+    let lo = Infinity, hi = -Infinity;
+    for (let j = 0; j < N1; j++) for (let i = 0; i < N1; i++) {
+      const v = j * N1 + i, e = (j + 1) * NE + i + 1, h = hs[e];
+      pos[v * 3] = i * step; pos[v * 3 + 1] = h; pos[v * 3 + 2] = j * step;
+      const nx = hs[e - 1] - hs[e + 1], ny = 2 * step, nz = hs[e - NE] - hs[e + NE], l = Math.hypot(nx, ny, nz);
+      nor[v * 3] = nx / l; nor[v * 3 + 1] = ny / l; nor[v * 3 + 2] = nz / l;
+      const L = lakeAt(x0 + i * step, z0 + j * step);
+      lk[v] = L ? h - L.wl : 50;
+      if (h < lo) lo = h;
+      if (h > hi) hi = h;
+    }
+    const drop = step * 0.6 + 1.5;
+    for (let k = 0; k < skirtSrc.length; k++) {
+      const v = N1 * N1 + k, t = skirtSrc[k];
+      pos[v * 3] = pos[t * 3]; pos[v * 3 + 1] = pos[t * 3 + 1] - drop; pos[v * 3 + 2] = pos[t * 3 + 2];
+      nor[v * 3] = nor[t * 3]; nor[v * 3 + 1] = nor[t * 3 + 1]; nor[v * 3 + 2] = nor[t * 3 + 2];
+      lk[v] = lk[t];
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    g.setAttribute('aLakeY', new THREE.BufferAttribute(lk, 1));
+    g.setIndex(index);
+    g.boundingSphere = new THREE.Sphere(new V3(size / 2, (lo + hi) / 2, size / 2), Math.hypot(size / 2, size / 2, (hi - lo) / 2 + drop));
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.position.set(x0, 0, z0);
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  // Which chunks the camera needs: split a node while the camera is within k of its size.
+  function select(cx, cz) {
+    const out = [], top = CH.levels - 1, TS = CH.min * 2 ** top;
+    const visit = (l, ix, iz) => {
+      const size = CH.min * 2 ** l, x0 = ix * size, z0 = iz * size;
+      const d = Math.hypot(Math.max(x0 - cx, 0, cx - x0 - size), Math.max(z0 - cz, 0, cz - z0 - size));
+      if (d > CH.view) return;
+      if (l > 0 && d < CH.k * size) {
+        visit(l - 1, ix * 2, iz * 2); visit(l - 1, ix * 2 + 1, iz * 2);
+        visit(l - 1, ix * 2, iz * 2 + 1); visit(l - 1, ix * 2 + 1, iz * 2 + 1);
+      } else out.push({ key: l + ':' + ix + ':' + iz, l, ix, iz, d });
+    };
+    for (let ix = Math.floor((cx - CH.view) / TS); ix <= Math.floor((cx + CH.view) / TS); ix++)
+      for (let iz = Math.floor((cz - CH.view) / TS); iz <= Math.floor((cz + CH.view) / TS); iz++) visit(top, ix, iz);
+    return out.sort((a, b) => a.l - b.l || a.d - b.d);
+  }
+
+  const chunks = new Map(); // key -> { mesh, seen }
+  let shown = new Set(), target = null, tick = 0;
+  const last = new V3(1e9, 0, 1e9);
+  function update(cam, budgetMs = 3) {
+    tick++;
+    if (Math.hypot(cam.x - last.x, cam.z - last.z) > 3) { last.copy(cam); target = select(cam.x, cam.z); }
+    if (!target) return false;
+    const t0 = performance.now();
+    for (const c of target) {
+      if (chunks.has(c.key)) continue;
+      if (performance.now() - t0 > budgetMs) return false;
+      chunks.set(c.key, { mesh: build(c.l, c.ix, c.iz), seen: tick });
+    }
+    // everything needed is ready: swap in one go
+    const keys = new Set(target.map((c) => c.key));
+    for (const k of shown) if (!keys.has(k)) group.remove(chunks.get(k).mesh);
+    for (const k of keys) { const c = chunks.get(k); c.seen = tick; if (!shown.has(k)) group.add(c.mesh); }
+    shown = keys;
+    target = null;
+    if (chunks.size > 340) {
+      const old = [...chunks.entries()].filter(([k]) => !shown.has(k)).sort((a, b) => a[1].seen - b[1].seen);
+      for (let i = 0; i < old.length && chunks.size > 260; i++) { old[i][1].mesh.geometry.dispose(); chunks.delete(old[i][0]); }
+    }
+    return true;
+  }
+  return { group, update, count: () => shown.size, material: mat };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1537,6 +1726,179 @@ function buildGrass(nearCount, farCount) {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Grass everywhere else: tiles that come and go around the walker    */
+/* ------------------------------------------------------------------ */
+const GCOL = (() => {
+  const c = (r, g, b) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
+  return { lush: c(0.22, 0.34, 0.12), olive: c(0.38, 0.41, 0.16), straw: c(0.66, 0.52, 0.28), russet: c(0.58, 0.36, 0.17), reed: c(0.34, 0.42, 0.17), brown: c(0.27, 0.16, 0.08) };
+})();
+const WILDFLOWERS = [
+  { c: [0.93, 0.92, 0.86], w: 0.36 }, { c: [0.96, 0.76, 0.12], w: 0.3 }, { c: [0.72, 0.42, 0.66], w: 0.16 },
+  { c: [0.32, 0.46, 0.92], w: 0.1 }, { c: [0.86, 0.3, 0.34], w: 0.08 },
+];
+const HOME_GRASS = { x: -2, z: 8 }; // centre of the hand-sown meadow around the tree
+// The same palette as the home meadow; the drier north side of home fades into world-wide patches.
+function grassTint(x, z, rnd, out, tmp) {
+  const home = 1 - smooth(150, 400, Math.hypot(x, z));
+  const dry = smooth(-0.15, 0.4, nB(x * 0.045, z * 0.045) + home * (0.45 * smooth(18, -40, z) - 0.3 * smooth(18, 36, z))
+    + 0.4 * (1 - home) * nW2(x * 0.0045 + 3.3, z * 0.0045) + 0.15 * (rnd() - 0.5));
+  out.copy(GCOL.lush).lerp(GCOL.olive, clamp(0.45 + nE(x * 0.11, z * 0.11) * 0.8 + (rnd() - 0.5) * 0.4, 0, 1));
+  tmp.copy(GCOL.straw).lerp(GCOL.russet, rnd());
+  out.lerp(tmp, dry * 0.8);
+  return 0.82 + rnd() * 0.32;
+}
+
+function buildGrassTiles() {
+  const material = grassMaterial();
+  const group = new THREE.Group();
+  const g0 = mulberry32(4040);
+  const share = (base) => {
+    const g = new THREE.BufferGeometry();
+    for (const k in base.attributes) g.setAttribute(k, base.attributes[k]);
+    g.setIndex(base.index);
+    return g;
+  };
+  const reedBase = withPetal(grassClump(g0, 9, 4, 0.13, { width: 1.3, h0: 1.2, h1: 2.1, bend0: 0.05, bend1: 0.3, stems: REED_STEMS }));
+  const KINDS = {
+    near: { base: withPetal(grassClump(g0, 14, 3, 0.26)), tile: 8, radius: Q.gr * 18, density: Q.gn, size: [0.27, 0.4], seed: 11 },
+    mid: { base: withPetal(grassClump(g0, 7, 2, 0.3, { width: 1.7 })), tile: 16, radius: Q.gr * 46, density: Q.gm, size: [0.36, 0.52], seed: 23 },
+  };
+  const AUX = {
+    flower: { base: flowerGeo(g0, 6), cap: 0 },
+    reed: { base: reedBase, cap: 0 },
+    head: { base: cattailGeo(), cap: 0 },
+  };
+  for (const K of Object.values(KINDS)) { K.cap = Math.ceil(K.density * K.tile * K.tile * 1.02) + 4; K.tiles = new Map(); K.pool = []; K.ci = 1e9; K.cj = 1e9; K.group = new THREE.Group(); group.add(K.group); }
+  AUX.flower.cap = Math.ceil(KINDS.mid.tile ** 2 * 0.3); AUX.reed.cap = Math.ceil(KINDS.mid.tile ** 2 * 1.2); AUX.head.cap = Math.ceil(AUX.reed.cap / 2);
+  for (const A of Object.values(AUX)) A.pool = [];
+
+  function take(P) {
+    let mesh = P.pool.pop();
+    if (!mesh) {
+      const g = share(P.base);
+      g.setAttribute('aCol', new THREE.InstancedBufferAttribute(new Float32Array(P.cap * 3), 3));
+      g.setAttribute('aFrost', new THREE.InstancedBufferAttribute(new Float32Array(P.cap), 1));
+      mesh = new THREE.InstancedMesh(g, material, P.cap);
+      mesh.receiveShadow = true;
+      mesh.layers.set(1);
+      mesh.boundingSphere = new THREE.Sphere();
+    }
+    mesh.count = 0;
+    return mesh;
+  }
+  const m = new THREE.Matrix4(), qt = new THREE.Quaternion(), e3 = new THREE.Euler(), sv = new V3(), pv = new V3(), c = new THREE.Color(), c2 = new THREE.Color();
+  function put(mesh, x, y, z, size, tilt, col, v, frost) {
+    const i = mesh.count++;
+    e3.set((tilt() - 0.5) * 0.25, tilt() * TAU, (tilt() - 0.5) * 0.25);
+    mesh.setMatrixAt(i, m.compose(pv.set(x, y, z), qt.setFromEuler(e3), sv.setScalar(size)));
+    const a = mesh.geometry.attributes;
+    a.aCol.array[i * 3] = col.r * v; a.aCol.array[i * 3 + 1] = col.g * v; a.aCol.array[i * 3 + 2] = col.b * v;
+    a.aFrost.array[i] = frost;
+  }
+  function finish(mesh, x0, z0, T, lo, hi, grp) {
+    if (!mesh.count) return null;
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.geometry.attributes.aCol.needsUpdate = true;
+    mesh.geometry.attributes.aFrost.needsUpdate = true;
+    mesh.boundingSphere.center.set(x0 + T / 2, (lo + hi) / 2, z0 + T / 2);
+    mesh.boundingSphere.radius = Math.hypot(T * 0.71, (hi - lo) / 2 + 2.4);
+    grp.add(mesh);
+    return mesh;
+  }
+
+  // Fill one tile. Near home the hand-sown meadow already has grass, so tiles thin out there.
+  function fill(name, K, i, j) {
+    const T = K.tile, x0 = i * T, z0 = j * T;
+    const r = mulberry32(Math.floor(hash2i(i, j, K.seed) * 4294967296));
+    const rec = { meshes: [] };
+    const mesh = take(K);
+    let lo = Infinity, hi = -Infinity;
+    const n = Math.round(K.density * T * T);
+    const mid = name === 'mid';
+    const flowers = mid ? take(AUX.flower) : null;
+    const nearLake = mid && lakesNear(x0 + T / 2, z0 + T / 2, T + 100).some((L) => !L.home);
+    const reeds = nearLake ? take(AUX.reed) : null, heads = nearLake ? take(AUX.head) : null;
+    const homeKeep = (x, z, u) => {
+      if (Math.abs(x - 20) > 140 || Math.abs(z + 5) > 140) return true;
+      if (!mid) return u >= grassHot(x, z);
+      return u < Math.min(smooth(46, 62, Math.hypot(x - HOME_GRASS.x, z - HOME_GRASS.z)), smooth(1.25, 1.8, lakeQ(x, z))) && !onJetty(x, z, 0.4);
+    };
+    for (let t = 0; t < n; t++) {
+      const x = x0 + r() * T, z = z0 + r() * T, u = r();
+      if (!homeKeep(x, z, u)) continue;
+      const h = heightAt(x, z), L = lakeAt(x, z);
+      if (L && L.wl - h > -0.04) continue;
+      const tr = Math.abs(x) < 200 && Math.abs(z) < 200 ? trackMask(x, z) : 0;
+      if (r() < tr * 0.6) continue;
+      const v = grassTint(x, z, r, c, c2);
+      put(mesh, x, h - 0.03, z, lerp(K.size[0], K.size[1], r()) * (1 - 0.5 * tr), r, c, v, frostAt(x, z) * (0.5 + 0.5 * r()) * (1 - tr * 0.8));
+      lo = Math.min(lo, h); hi = Math.max(hi, h);
+    }
+    if (flowers) {
+      for (let t = 0, nf = Math.round(T * T * 0.3); t < nf; t++) {
+        const x = x0 + r() * T, z = z0 + r() * T, u = r();
+        if (nE(x * 0.05 + 9, z * 0.05) < 0.05 + 0.2 * r() || !homeKeep(x, z, u)) continue;
+        const h = heightAt(x, z), L = lakeAt(x, z);
+        if (L && L.wl - h > -0.04) continue;
+        let k = r(), f = WILDFLOWERS[0];
+        for (const fl of WILDFLOWERS) { k -= fl.w; if (k <= 0) { f = fl; break; } }
+        c.setRGB(f.c[0], f.c[1], f.c[2], THREE.SRGBColorSpace);
+        put(flowers, x, h - 0.03, z, lerp(0.26, 0.4, r()), r, c, 0.85 + r() * 0.2, frostAt(x, z) * 0.5);
+      }
+    }
+    if (reeds) {
+      for (let t = 0, nr = Math.round(T * T * 1.2); t < nr; t++) {
+        const x = x0 + r() * T, z = z0 + r() * T;
+        const L = lakeAt(x, z);
+        if (!L || L.home) continue;
+        const h = heightAt(x, z), wd = L.wl - h;
+        if (wd < -0.28 || wd > 0.55 || nE(x * 0.06 + 3, z * 0.06) < -0.05 - 0.25 * r()) continue;
+        c.copy(GCOL.reed).lerp(GCOL.straw, clamp(r() * 0.35 + 0.4 * smooth(0.1, 0.6, nE(x * 0.07, z * 0.07)), 0, 1));
+        const y = Math.max(h, L.wl - 0.6) - 0.03, size = lerp(0.75, 1.1, r());
+        const before = reeds.count;
+        put(reeds, x, y, z, size, r, c, 0.8 + r() * 0.3, 0.1);
+        if (before % 2 === 0) { reeds.getMatrixAt(before, m); heads.setMatrixAt(heads.count, m); const a = heads.geometry.attributes; a.aCol.array.set([GCOL.brown.r, GCOL.brown.g, GCOL.brown.b], heads.count * 3); a.aFrost.array[heads.count] = 0; heads.count++; }
+        lo = Math.min(lo, y); hi = Math.max(hi, y + 2.2);
+      }
+    }
+    for (const [P, ms] of [[K, mesh], [AUX.flower, flowers], [AUX.reed, reeds], [AUX.head, heads]]) {
+      if (!ms) continue;
+      if (finish(ms, x0, z0, T, lo, hi, K.group)) rec.meshes.push([P, ms]); else P.pool.push(ms);
+    }
+    return rec;
+  }
+  function release(rec) { for (const [P, ms] of rec.meshes) { ms.parent.remove(ms); P.pool.push(ms); } }
+
+  const queue = [];
+  function update(cam, budgetMs = 2.5) {
+    for (const [name, K] of Object.entries(KINDS)) {
+      const ci = Math.floor(cam.x / K.tile), cj = Math.floor(cam.z / K.tile);
+      if (ci === K.ci && cj === K.cj) continue;
+      K.ci = ci; K.cj = cj;
+      const R = K.radius, span = Math.ceil(R / K.tile) + 1;
+      for (const [key, rec] of K.tiles) {
+        const [i, j] = rec.ij;
+        if (Math.hypot((i + 0.5) * K.tile - cam.x, (j + 0.5) * K.tile - cam.z) > R + K.tile * 1.2) { release(rec); K.tiles.delete(key); }
+      }
+      for (let i = ci - span; i <= ci + span; i++) for (let j = cj - span; j <= cj + span; j++) {
+        const key = i + ':' + j, d = Math.hypot((i + 0.5) * K.tile - cam.x, (j + 0.5) * K.tile - cam.z);
+        if (d < R + K.tile * 0.5 && !K.tiles.has(key)) { K.tiles.set(key, { ij: [i, j], meshes: [], pending: true }); queue.push({ name, K, i, j, key, d }); }
+      }
+      queue.sort((a, b) => a.d - b.d);
+    }
+    const t0 = performance.now();
+    while (queue.length && performance.now() - t0 < budgetMs) {
+      const job = queue.shift();
+      const rec = job.K.tiles.get(job.key);
+      if (!rec || !rec.pending) continue; // dropped while waiting
+      const done = fill(job.name, job.K, job.i, job.j);
+      rec.meshes = done.meshes; rec.pending = false;
+    }
+  }
+  return { group, update, kinds: KINDS, busy: () => queue.length };
+}
+
+/* ------------------------------------------------------------------ */
 /*  Distant trees, hedgerows and shrubs                                */
 /* ------------------------------------------------------------------ */
 // A low-poly tree for the distance: a lumpy crown of small blobs on a thin trunk.
@@ -1586,15 +1948,84 @@ const TREE_SHAPES = {
   poplar: { trunkH: 0.25, cy: 0.56, rx: 0.11, ry: 0.42, lumps: 11, r0: 0.05, r1: 0.09, detail: 0 },
   far:    { trunkH: 0.4, cy: 0.62, rx: 0.32, ry: 0.32, lumps: 6, r0: 0.13, r1: 0.2, detail: 0 },
 };
+const SHRUB_SHAPE = { trunkH: 0.12, cy: 0.42, rx: 0.42, ry: 0.32, lumps: 26, r0: 0.1, r1: 0.17, detail: 1 };
 
-function buildWoods() {
+// The close-up version of a woods tree, in the same unit space as blobTree: a trunk with a few limbs,
+// and leaf cards from the swing tree's atlas scattered over the crown's lumps.
+function leafyTree(rnd, o, cards, cardSize) {
+  const R = (a, b) => a + (b - a) * rnd();
+  const lumps = [];
+  for (let i = 0; i < o.lumps; i++) {
+    let x, y, z;
+    do { x = rnd() * 2 - 1; y = rnd() * 2 - 1; z = rnd() * 2 - 1; } while (x * x + y * y + z * z > 1);
+    const k = 0.55 + 0.45 * Math.cbrt(rnd());
+    lumps.push({ c: new V3(x * o.rx * k, y * o.ry * k + o.cy, z * o.rx * k), r: R(o.r0, o.r1) });
+  }
+  const parts = [], bark = [0.07, 0.052, 0.04];
+  const limb = (a, b, r0, r1, sides) => {
+    const len = a.distanceTo(b), g = new THREE.CylinderGeometry(r1, r0, len, sides, 1, true);
+    g.deleteAttribute('uv');
+    g.translate(0, len / 2, 0);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new V3(0, 1, 0), b.clone().sub(a).normalize()));
+    g.translate(a.x, a.y, a.z);
+    parts.push({ g: g.toNonIndexed(), col: () => bark });
+  };
+  const top = new V3(0, o.cy - o.ry * 0.2, 0);
+  limb(new V3(0, -0.05, 0), top, 0.034, 0.02, 8);
+  const forks = Math.max(3, Math.round(o.rx * 12));
+  for (let i = 0; i < forks; i++) {
+    const L = lumps[Math.floor(rnd() * lumps.length)];
+    const a = new V3(0, R(o.trunkH * 0.75, top.y), 0);
+    limb(a, L.c.clone().lerp(a, 0.2), 0.016, 0.006, 5);
+  }
+  const body = mergeGeometries(parts.map((p) => p.g));
+  {
+    const pa = body.attributes.position, col = new Float32Array(pa.count * 3);
+    let v = 0;
+    for (const p of parts) for (let k = 0; k < p.g.attributes.position.count; k++, v++) col.set(p.col(pa.getX(v), pa.getY(v)), v * 3);
+    body.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  }
+  // leaf cards: four corners each, uv into one of the atlas' four cells, normals pointing out of the crown
+  const pos = new Float32Array(cards * 12), nor = new Float32Array(cards * 12), uv = new Float32Array(cards * 8), col = new Float32Array(cards * 12);
+  const idx = [];
+  const q = new THREE.Quaternion(), e = new THREE.Euler(), c = new V3(), n = new V3(), d = new V3();
+  const corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+  for (let i = 0; i < cards; i++) {
+    const L = lumps[Math.floor(rnd() * lumps.length)];
+    d.set(R(-1, 1), R(-0.6, 1), R(-1, 1)).normalize();
+    c.copy(L.c).addScaledVector(d, L.r * Math.sqrt(R(0.2, 1.3)));
+    e.set(R(0, TAU), R(0, TAU), R(0, TAU)); q.setFromEuler(e);
+    const sz = cardSize * R(0.75, 1.2);
+    n.set(c.x / o.rx, (c.y - o.cy) / o.ry + 0.25, c.z / o.rx).normalize().add(d.multiplyScalar(0.35)).normalize();
+    const rr = Math.hypot(c.x / o.rx, (c.y - o.cy) / o.ry, c.z / o.rx);
+    const ao = lerp(0.42, 1.0, smooth(0.45, 1.0, rr)) * lerp(0.7, 1.0, clamp((c.y - o.cy) / o.ry * 0.5 + 0.5, 0, 1));
+    const tint = R(0.88, 1.1), cell = Math.floor(rnd() * 4), u0 = (cell % 2) * 0.5, v0 = Math.floor(cell / 2) * 0.5;
+    corners.forEach(([u, v], k) => {
+      const p = new V3(u * sz, v * sz, 0).applyQuaternion(q).add(c), j = i * 4 + k;
+      pos.set([p.x, p.y, p.z], j * 3); nor.set([n.x, n.y, n.z], j * 3);
+      uv.set([u0 + (u + 0.5) * 0.5, v0 + (v + 0.5) * 0.5], j * 2);
+      col.set([ao * tint * R(0.96, 1.04), ao * tint, ao * tint * R(0.88, 1.0)], j * 3);
+    });
+    idx.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3);
+  }
+  const leaves = new THREE.BufferGeometry();
+  leaves.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  leaves.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  leaves.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  leaves.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  leaves.setIndex(idx);
+  return { body: mergeVertices(body), leaves };
+}
+
+// The hand-placed woods around home: hedgerows where the meadow falls away, copses across the valley and
+// woods on the far hills. Each tree keeps the rotation, size and tint it always had.
+function homeWoods() {
   const rnd = mulberry32(31337), R = (a, b) => a + (b - a) * rnd();
   const lists = { broad: [], oval: [], poplar: [], far: [] };
   const pick = () => { const r = rnd(); return r < 0.55 ? 'broad' : r < 0.85 ? 'oval' : 'poplar'; };
   const add = (kind, x, z, s, minR = 95) => {
     if (Math.hypot(x, z) < minR) return;
     lists[kind].push({ x, z, s, y: heightAt(x, z) });
-    if (Math.hypot(x - ROAM.x, z - ROAM.z) < ROAM.r + 40) COLLIDERS.push([x, z, 0.04 * s + 0.15]);
   };
   // Hedgerows where the meadow falls away: march outward until the ground has dropped a few metres.
   const edge = (deg, drop, jitter) => {
@@ -1629,50 +2060,226 @@ function buildWoods() {
     const a = R(0, TAU), d = R(1600, 5200), cx = Math.cos(a) * d, cz = Math.sin(a) * d, n = 12 + Math.floor(rnd() * 34);
     for (let j = 0; j < n; j++) add('far', cx + R(-170, 170), cz + R(-170, 170), R(18, 28));
   }
-  const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+  const out = [];
+  for (const [kind, list] of Object.entries(lists)) list.forEach((sp) => {
+    const rot = R(0, TAU), w = sp.s * R(0.8, 1.25), sz = w * R(0.85, 1.15), t = R(0.75, 1.3);
+    out.push({ kind, x: sp.x, y: sp.y - 0.4, z: sp.z, rot, sx: w, sy: sp.s, sz, col: [t * R(0.9, 1.25), t, t * R(0.75, 1.0)], s: sp.s, home: true, rank: 0 });
+  });
+  for (const [i, sp] of [{ x: -15, z: -46, s: 3.6 }, { x: 24, z: -78, s: 4.2 }, { x: -38, z: -20, s: 2.6 }, { x: 31, z: 52, s: 3.0 }].entries())
+    out.push({ kind: 'shrub', x: sp.x, y: heightAt(sp.x, sp.z) - 0.3, z: sp.z, rot: i * 1.7, sx: sp.s * 1.4, sy: sp.s, sz: sp.s * 1.3, col: [1, 1, 1], s: sp.s, home: true, rank: 0 });
+  return out;
+}
+
+// Woods, lone trees and shrubs for the rest of the world, made in 256 m tiles as they are needed.
+// Each tile also lists what you bump into (trunks, shrubs) and what animals walk around (shrubs).
+const FT = 256;
+const forestTiles = new Map();
+const ftKey = (i, j) => (i + 40000) * 80000 + (j + 40000);
+const woodsMask = (x, z) => smooth(0.1, 0.2, fbm(nW5, x * 0.0024 + 11.3, z * 0.0024 - 5.1, 3) + 0.12 * nW5(x * 0.0004 - 3.7, z * 0.0004 + 2.2));
+let homeForest = new Map(); // tile key -> hand-placed trees in it
+function makeForestTile(i, j) {
+  const r = mulberry32(Math.floor(hash2i(i, j, 3131) * 4294967296));
+  const x0 = i * FT, z0 = j * FT, trees = [], coll = [], shrubs = [];
+  const away = (x, z) => smooth(2400, 3300, Math.hypot(x - HOME_C.x, z - HOME_C.z));
+  const dry = (x, z, h) => { const L = lakeAt(x, z); return !L || L.wl - h < -0.6; };
+  const tint = (k) => { const t = lerp(0.75, 1.3, r()); return [t * lerp(0.9, 1.25, r()) * k, t, t * lerp(0.75, 1.0, r())]; };
+  const G = 23, cell = FT / G;
+  for (let gx = 0; gx < G; gx++) for (let gz = 0; gz < G; gz++) {
+    const x = x0 + (gx + r()) * cell, z = z0 + (gz + r()) * cell, keep = r(), rank = r();
+    const w = woodsMask(x, z) * away(x, z);
+    if (keep >= w) continue;
+    const h = heightAt(x, z);
+    if (!dry(x, z, h)) continue;
+    const k = r(), kind = k < 0.55 ? 'broad' : k < 0.85 ? 'oval' : 'poplar';
+    const sc = kind === 'poplar' ? lerp(11, 17, r()) : lerp(9, 17, r()), wd = sc * lerp(0.8, 1.25, r());
+    trees.push({ kind, x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
+  }
+  // a few lone trees and many shrubs out in the open
+  for (let k = 0; k < 18; k++) {
+    const x = x0 + r() * FT, z = z0 + r() * FT, what = r(), rank = r();
+    if (woodsMask(x, z) > 0.3 || r() > away(x, z)) continue;
+    const h = heightAt(x, z);
+    if (!dry(x, z, h)) continue;
+    if (what < 0.3) {
+      const sc = lerp(10, 17, r()), wd = sc * lerp(0.9, 1.3, r());
+      trees.push({ kind: 'broad', x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
+    } else {
+      const sc = lerp(1.8, 4.2, r());
+      trees.push({ kind: 'shrub', x, y: h - 0.3, z, rot: r() * TAU, sx: sc * 1.4, sy: sc, sz: sc * 1.3, col: tint(1.05), s: sc, rank });
+    }
+  }
+  const home = homeForest.get(ftKey(i, j));
+  if (home) trees.push(...home);
+  for (const t of trees) {
+    if (t.kind === 'shrub') { coll.push([t.x, t.z, t.s * 0.5]); shrubs.push([t.x, t.z, t.s * 0.62]); }
+    else coll.push([t.x, t.z, 0.04 * (t.kind === 'far' ? t.s * 0.6 : t.s) + 0.15]);
+  }
+  if (i === 0 && j === -1) coll.push([0.05, -0.05, 0.8]); // the swing tree's trunk
+  trees.sort((a, b) => a.rank - b.rank);
+  return { trees, coll, shrubs };
+}
+function forestTile(i, j) {
+  const key = ftKey(i, j);
+  let t = forestTiles.get(key);
+  if (!t) { t = makeForestTile(i, j); forestTiles.set(key, t); }
+  return t;
+}
+// Obstacles within r of a point: 'coll' (for the walker) or 'shrubs' (for animals).
+function obstaclesNear(x, z, r, kind, out = []) {
+  out.length = 0;
+  for (let i = Math.floor((x - r) / FT); i <= Math.floor((x + r) / FT); i++)
+    for (let j = Math.floor((z - r) / FT); j <= Math.floor((z + r) / FT); j++) {
+      for (const o of forestTile(i, j)[kind]) if (Math.abs(o[0] - x) < r + o[2] && Math.abs(o[1] - z) < r + o[2]) out.push(o);
+    }
+  return out;
+}
+
+function buildForest(homeList, leafTex) {
+  homeForest = new Map();
+  for (const t of homeList) {
+    const k = ftKey(Math.floor(t.x / FT), Math.floor(t.z / FT));
+    if (!homeForest.has(k)) homeForest.set(k, []);
+    homeForest.get(k).push(t);
+  }
+  forestTiles.clear();
+  const treeMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
     key: 'woods', light: true,
     uniforms: { uWrap: { value: 0.5 }, uTrans: { value: 0.3 }, uTransCol: { value: new THREE.Color(0.9, 0.82, 0.4) } },
   });
-  const group = new THREE.Group();
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e3 = new THREE.Euler(), sv = new V3(), p = new V3(), col = new THREE.Color();
-  let seed = 40;
-  for (const [kind, list] of Object.entries(lists)) {
-    if (!list.length) continue;
-    const mesh = new THREE.InstancedMesh(blobTree(mulberry32(seed++), TREE_SHAPES[kind]), mat, list.length);
-    list.forEach((sp, i) => {
-      e3.set(0, R(0, TAU), 0); q.setFromEuler(e3);
-      const w = sp.s * R(0.8, 1.25);
-      sv.set(w, sp.s, w * R(0.85, 1.15));
-      p.set(sp.x, sp.y - 0.4, sp.z);
-      mesh.setMatrixAt(i, m.compose(p, q, sv));
-      const t = R(0.75, 1.3);
-      col.setRGB(t * R(0.9, 1.25), t, t * R(0.75, 1.0));
-      mesh.setColorAt(i, col);
-    });
-    group.add(mesh);
-  }
-  return group;
-}
-
-function buildShrubs() {
-  const geo = blobTree(mulberry32(12), { trunkH: 0.12, cy: 0.42, rx: 0.42, ry: 0.32, lumps: 26, r0: 0.1, r1: 0.17, detail: 1 });
-  const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+  const shrubMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
     key: 'shrub', light: true,
     uniforms: { uWrap: { value: 0.55 }, uTrans: { value: 0.45 }, uTransCol: { value: new THREE.Color(1.0, 0.9, 0.45) } },
   });
-  const list = [{ x: -15, z: -46, s: 3.6 }, { x: 24, z: -78, s: 4.2 }, { x: -38, z: -20, s: 2.6 }, { x: 31, z: 52, s: 3.0 }];
-  for (const sp of list) { BLOCKERS.push([sp.x, sp.z, sp.s * 0.62]); COLLIDERS.push([sp.x, sp.z, sp.s * 0.5]); }
-  const mesh = new THREE.InstancedMesh(geo, mat, list.length);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new V3(), p = new V3();
-  list.forEach((sp, i) => {
-    q.setFromAxisAngle(new V3(0, 1, 0), i * 1.7);
-    s.set(sp.s * 1.4, sp.s, sp.s * 1.3);
-    p.set(sp.x, heightAt(sp.x, sp.z) - 0.3, sp.z);
-    mesh.setMatrixAt(i, m.compose(p, q, s));
+  const shapes = {
+    broad: blobTree(mulberry32(40), TREE_SHAPES.broad), oval: blobTree(mulberry32(41), TREE_SHAPES.oval),
+    poplar: blobTree(mulberry32(42), TREE_SHAPES.poplar), far: blobTree(mulberry32(43), TREE_SHAPES.far),
+    shrub: blobTree(mulberry32(12), SHRUB_SHAPE),
+  };
+  for (const k in shapes) shapes[k] = mergeVertices(shapes[k]);
+  const caps = { broad: 6000, oval: 4000, poplar: 2600, far: 26000, shrub: 3000 };
+  const group = new THREE.Group();
+  const bins = {};
+  for (const k in shapes) {
+    const mat = k === 'shrub' ? shrubMat : treeMat;
+    const main = new THREE.InstancedMesh(shapes[k], mat, caps[k]);
+    const cast = new THREE.InstancedMesh(shapes[k], mat, 400);
+    cast.castShadow = cast.receiveShadow = true;
+    main.setColorAt(0, new THREE.Color()); cast.setColorAt(0, new THREE.Color());
+    main.count = cast.count = 0;
+    group.add(main, cast);
+    bins[k] = { main, cast };
+  }
+  // leafy close-up trees: a body and a leaf-card mesh per shape, sharing instance transforms
+  const sway = /* glsl */`
+    {
+      vec3 ip = instanceMatrix[3].xyz;
+      float ph = dot(ip, vec3(0.13, 0.0, 0.17));
+      float bend = max(position.y - 0.25, 0.0);
+      transformed.xz += vec2(sin(uTime * 1.1 + ph), cos(uTime * 0.9 + ph * 1.3)) * 0.006 * uWind * bend;
+      #ifdef LEAF_CARDS
+        float f = dot(position, vec3(31.7, 17.3, 23.9));
+        transformed += vec3(sin(uTime * 4.3 + f), sin(uTime * 5.1 + f * 1.3) * 0.6, cos(uTime * 4.7 + f)) * 0.0025 * uWind;
+      #endif
+    }`;
+  const bodyMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+    key: 'leafyBody', light: true, vBegin: sway,
+    uniforms: { uWrap: { value: 0.45 }, uTrans: { value: 0.2 }, uTransCol: { value: new THREE.Color(0.9, 0.82, 0.4) } },
   });
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  return mesh;
+  const cardMat = patch(new THREE.MeshLambertMaterial({ map: leafTex, vertexColors: true, alphaTest: 0.5, side: THREE.DoubleSide, alphaToCoverage: Q.samples > 0 }), {
+    key: 'leafyCards', light: true, defines: '', vBegin: sway,
+    uniforms: { uWrap: { value: 0.6 }, uTrans: { value: 0.42 }, uTransCol: { value: new THREE.Color(1.0, 0.9, 0.38) } },
+    fNormal: 'float faceDirection = 1.0; vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal;',
+  });
+  cardMat.defines = { LEAF_CARDS: '' };
+  const cardDepth = patch(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: leafTex, alphaTest: 0.5 }), { key: 'leafyCardsDepth', vBegin: sway });
+  cardDepth.defines = { LEAF_CARDS: '' };
+  const bodyDepth = patch(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), { key: 'leafyBodyDepth', vBegin: sway });
+  const LEAFY = {
+    broad: leafyTree(mulberry32(50), TREE_SHAPES.broad, Math.round(720 * Q.leaves), 0.13),
+    oval: leafyTree(mulberry32(51), TREE_SHAPES.oval, Math.round(600 * Q.leaves), 0.12),
+    poplar: leafyTree(mulberry32(52), { ...TREE_SHAPES.poplar, detail: 1 }, Math.round(380 * Q.leaves), 0.085),
+    shrub: leafyTree(mulberry32(53), SHRUB_SHAPE, Math.round(520 * Q.leaves), 0.16),
+  };
+  const near = {};
+  for (const k in LEAFY) {
+    const mk = (geo, mat, depth, n, cast) => {
+      const mesh = new THREE.InstancedMesh(geo, mat, n);
+      mesh.setColorAt(0, new THREE.Color()); mesh.count = 0;
+      if (cast) { mesh.castShadow = mesh.receiveShadow = true; mesh.customDepthMaterial = depth; }
+      group.add(mesh);
+      return mesh;
+    };
+    near[k] = {
+      main: [mk(LEAFY[k].body, bodyMat, bodyDepth, 700), mk(LEAFY[k].leaves, cardMat, cardDepth, 700)],
+      cast: [mk(LEAFY[k].body, bodyMat, bodyDepth, 260, true), mk(LEAFY[k].leaves, cardMat, cardDepth, 260, true)],
+    };
+  }
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sv = new V3(), pv = new V3(), yAxis = new V3(0, 1, 0);
+  const write = (mesh, t, k) => {
+    const i = mesh.count++;
+    if (i >= mesh.instanceMatrix.count) { mesh.count--; return; }
+    q.setFromAxisAngle(yAxis, t.rot);
+    mesh.setMatrixAt(i, m.compose(pv.set(t.x, t.y, t.z), q, sv.set(t.sx * k, t.sy * k, t.sz * k)));
+    mesh.instanceColor.setXYZ(i, t.col[0], t.col[1], t.col[2]);
+  };
+  const leafy = (t, d, k) => {
+    for (const mesh of d < 45 ? near[t.kind].cast : near[t.kind].main) write(mesh, t, k);
+  };
+  const last = new V3(1e9, 0, 1e9), R = Q.woods, RH = 5600; // hand-placed home woods reach further
+  let missing = 0, NEAR = 0;
+  const allMeshes = [];
+  group.traverse((o) => { if (o.isInstancedMesh) allMeshes.push(o); });
+  function rebuild(cam, budgetMs) {
+    for (const mesh of allMeshes) mesh.count = 0;
+    const t0 = performance.now();
+    missing = 0;
+    for (let i = Math.floor((cam.x - RH) / FT); i <= Math.floor((cam.x + RH) / FT); i++)
+      for (let j = Math.floor((cam.z - RH) / FT); j <= Math.floor((cam.z + RH) / FT); j++) {
+        const td = Math.hypot(Math.max(i * FT - cam.x, 0, cam.x - (i + 1) * FT), Math.max(j * FT - cam.z, 0, cam.z - (j + 1) * FT));
+        const key = ftKey(i, j);
+        if (td > R && (td > RH || !homeForest.has(key))) continue;
+        let tile = forestTiles.get(key);
+        if (!tile) {
+          if (performance.now() - t0 > budgetMs) { missing++; continue; }
+          tile = forestTile(i, j);
+        }
+        const keepAll = td < 450;
+        for (const t of tile.trees) {
+          if (!keepAll && !t.home && t.rank > (td < 1600 ? 0.55 : 0.2)) break; // sorted by rank
+          const d = Math.hypot(t.x - cam.x, t.z - cam.z);
+          if (d > (t.home ? RH : R)) continue;
+          if (t.kind === 'shrub') {
+            if (d < NEAR * 0.7) leafy(t, d, 1);
+            else if (d < 320) write(d < 45 ? bins.shrub.cast : bins.shrub.main, t, 1);
+            continue;
+          }
+          if (t.home) {
+            if (t.kind === 'far' && d < 350) { if (d < NEAR) leafy({ ...t, kind: 'broad' }, d, 0.62); else write(d < 45 ? bins.broad.cast : bins.broad.main, t, 0.62); }
+            else if (d < NEAR && t.kind !== 'far') leafy(t, d, 1);
+            else write(d < 45 ? bins[t.kind].cast : bins[t.kind].main, t, 1);
+            continue;
+          }
+          if (d < NEAR) leafy(t, d, 1);
+          else if (d < 450) write(d < 45 ? bins[t.kind].cast : bins[t.kind].main, t, 1);
+          else if (d < 1600) { if (t.rank < 0.55) write(bins.far.main, t, 1.25); }
+          else if (t.rank < 0.2) write(bins.far.main, t, 1.6);
+        }
+      }
+    for (const mesh of allMeshes) {
+      mesh.instanceMatrix.clearUpdateRanges(); mesh.instanceMatrix.addUpdateRange(0, mesh.count * 16); mesh.instanceMatrix.needsUpdate = true;
+      mesh.instanceColor.clearUpdateRanges(); mesh.instanceColor.addUpdateRange(0, mesh.count * 3); mesh.instanceColor.needsUpdate = true;
+      mesh.boundingSphere = null;
+    }
+  }
+  // close-up trees are leafy whenever you walk, and in the views away from home
+  function update(cam, budgetMs = 2, leafyOn = true) {
+    const moved = Math.hypot(cam.x - last.x, cam.z - last.z), nearR = leafyOn ? Q.leafy : 0;
+    if (moved < 18 && !missing && nearR === NEAR) return;
+    NEAR = nearR;
+    last.copy(cam);
+    rebuild(cam, budgetMs);
+  }
+  return { group, update, bins, near, count: () => allMeshes.reduce((a, m) => a + m.count, 0) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1768,6 +2375,90 @@ void main() {
   col = applyAtmo(col / max(a, 1e-3), vWP) * a;
   gl_FragColor = vec4(col, a);
 }`;
+
+// Water for the lakes out in the world: sky-reflecting surfaces made as they come into view. The
+// mirror surface of the home lake moves to whichever lake you are nearest, so that one reflects the
+// trees and hills around it; the home lake gets a plain surface while the mirror is away.
+function buildWorldLakes(mirror) {
+  const group = new THREE.Group();
+  const mat = new THREE.ShaderMaterial({
+    name: 'WorldLake', vertexShader: WATER_V, fragmentShader: WATER_F, defines: { NO_REFLECT: '' },
+    uniforms: { ...U, ...WU, tDiffuse: { value: null }, textureMatrix: { value: new THREE.Matrix4() } },
+    transparent: true, depthWrite: false,
+    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+  });
+  const place = (mesh, L) => {
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(L.x, L.wl, L.z);
+    mesh.renderOrder = 1;
+    return mesh;
+  };
+  function lakeGeo(L) {
+    const S = L.R * 2, n = clamp(Math.round(S / 1.6), 24, 72);
+    const geo = new THREE.PlaneGeometry(S, S, n, n);
+    geo.deleteAttribute('uv');
+    const pa = geo.attributes.position, depth = new Float32Array(pa.count);
+    for (let i = 0; i < pa.count; i++) {
+      const x = L.x + pa.getX(i), z = L.z - pa.getY(i);
+      depth[i] = lakeQOf(L, x, z) < 1.0 ? L.wl - heightAt(x, z) : -0.3;
+    }
+    // only the triangles that hold some water
+    const idx = geo.index.array, keep = [];
+    for (let t = 0; t < idx.length; t += 3)
+      if (Math.max(depth[idx[t]], depth[idx[t + 1]], depth[idx[t + 2]]) > -0.02) keep.push(idx[t], idx[t + 1], idx[t + 2]);
+    geo.setIndex(keep);
+    geo.setAttribute('aDepth', new THREE.BufferAttribute(depth, 1));
+    geo.computeBoundingSphere();
+    return geo;
+  }
+  const reflecting = Q.reflect > 0;
+  const homeGeo = mirror.geometry;
+  const homePlain = place(new THREE.Mesh(homeGeo, mat), LAKE);
+  homePlain.visible = false;
+  if (reflecting) group.add(homePlain);
+  const live = new Map(), last = new V3(1e9, 0, 1e9);
+  let want = [], mirrored = LAKE, nearest = LAKE, nearestD = 0;
+  function setMirror(L) {
+    if (!reflecting || L === mirrored) return;
+    if (mirrored && !mirrored.home && live.has(mirrored.id)) live.get(mirrored.id).visible = true;
+    if (L) {
+      mirror.geometry = L.home ? homeGeo : live.get(L.id).geometry;
+      place(mirror, L);
+      if (!L.home) live.get(L.id).visible = false;
+    }
+    mirror.visible = !!L;
+    homePlain.visible = L !== LAKE;
+    mirrored = L;
+  }
+  function update(cam, force = false) {
+    if (force || Math.hypot(cam.x - last.x, cam.z - last.z) > 40) {
+      last.copy(cam);
+      want = lakesNear(cam.x, cam.z, Q.woods).filter((L) => !L.home);
+      want.sort((a, b) => Math.hypot(a.x - cam.x, a.z - cam.z) - Math.hypot(b.x - cam.x, b.z - cam.z));
+      for (const [id, mesh] of live) if (!want.includes(mesh.userData.L)) {
+        if (mirrored === mesh.userData.L) setMirror(null);
+        group.remove(mesh); mesh.geometry.dispose(); live.delete(id);
+      }
+    }
+    let built = 0;
+    for (const L of want) {
+      if (live.has(L.id)) continue;
+      if (built++ && !force) break; // one new lake a frame
+      const mesh = place(new THREE.Mesh(lakeGeo(L), mat), L);
+      mesh.userData.L = L;
+      live.set(L.id, mesh);
+      group.add(mesh);
+    }
+    // the closest shore
+    nearest = LAKE; nearestD = Math.max(0, Math.hypot(cam.x - LAKE.x, cam.z - LAKE.z) - LAKE.R);
+    for (const L of want) {
+      const d = Math.max(0, Math.hypot(cam.x - L.x, cam.z - L.z) - L.R);
+      if (d < nearestD && live.has(L.id)) { nearestD = d; nearest = L; }
+    }
+    setMirror(nearestD < 700 ? nearest : null);
+  }
+  return { group, update, nearest: () => nearest, nearestDist: () => nearestD, count: () => live.size };
+}
 
 function buildLake(woodTex) {
   const group = new THREE.Group();
@@ -2297,18 +2988,17 @@ function makeRabbit() {
 }
 
 /* ---- behaviour helpers ---- */
-const ROAM = { x: 15, z: -5, r: 118 };
+const ROAM = { x: 15, z: -5, r: 118, on: true }; // animals keep to the meadow while you are at home
 const TRUNK = new THREE.Vector2(0.05, -0.05);
-const BLOCKERS = []; // [x, z, r] that animals walk around, filled as shrubs are built
-const COLLIDERS = [[0.05, -0.05, 0.8]]; // [x, z, r] the walker can't pass: the trunk, shrubs, trees
+const _obsA = [], _obsW = [];
 function landOK(x, z, margin = 0.1) {
-  if (Math.hypot(x - ROAM.x, z - ROAM.z) > ROAM.r) return false;
+  if (ROAM.on && Math.hypot(x - ROAM.x, z - ROAM.z) > ROAM.r) return false;
   if (Math.hypot(x - TRUNK.x, z - TRUNK.y) < 1.4) return false;
   if (onJetty(x, z, 0.3)) return false;
-  for (const b of BLOCKERS) if (Math.hypot(x - b[0], z - b[1]) < b[2]) return false;
+  for (const b of obstaclesNear(x, z, 0.1, 'shrubs', _obsA)) if (Math.hypot(x - b[0], z - b[1]) < b[2]) return false;
   return waterDepth(x, z) < -margin;
 }
-const waterOK = (min) => (x, z) => waterDepth(x, z) > min && !onJetty(x, z, 0.6) && lakeQ(x, z) < 0.95;
+const waterOK = (min) => (x, z) => { const L = lakeAt(x, z); return !!L && lakeQOf(L, x, z) < 0.95 && waterDepth(x, z) > min && !onJetty(x, z, 0.6); };
 const angDiff = (a, b) => { let d = (b - a) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return d; };
 // Turn towards a target and step forward, sliding around water and other obstacles.
 function steer(a, tx, tz, speed, dt, ok, turn = 4) {
@@ -2487,7 +3177,10 @@ function updateDeer(a, dt, ctx) {
     if (k < 0.5) { a.state = 'graze'; a.timer = 5 + rnd() * 10; }
     else if (k < 0.85) { a.state = 'walk'; a.target = pickNear(rnd, herd.x, herd.z, 0, 7, landOK); a.timer = 15; }
     else if (k < 0.93) { a.state = 'alert'; a.timer = 2 + rnd() * 2; a.lookAt = null; }
-    else { a.state = 'drink'; a.target = ctx.shoreNear(a.p.x, a.p.z); a.timer = 30; }
+    else {
+      const s = ctx.shoreNear(a.p.x, a.p.z);
+      if (s) { a.state = 'drink'; a.target = s; a.timer = 30; } else { a.state = 'graze'; a.timer = 5 + rnd() * 6; }
+    }
   }
   let speed = 0, gait = GAIT.walk, stride = 0.75;
   if (a.state === 'walk' || a.state === 'drink') {
@@ -2573,7 +3266,7 @@ function updateWaterBird(a, dt, ctx) {
     r.head.rotation.x = 1.9 * a.graze;
     r.head.rotation.y = 0.25 * Math.sin(ctx.t * 0.3 + a.phase) * (1 - a.graze);
   }
-  r.root.position.set(a.p.x, WL, a.p.z);
+  r.root.position.set(a.p.x, a.lake.wl, a.p.z);
   r.root.rotation.y = a.yaw;
 }
 
@@ -2633,7 +3326,7 @@ function buildAnimals() {
     const head = part(body, g.head, 0, kind === 'duck' ? 0.07 : 0.13, kind === 'duck' ? 0.15 : 0.33);
     group.add(root);
     const [x, z] = kind === 'swan' ? place(62, -18, wok, 5) : place(44 + (i % 3) * 6, -14 + (i % 2) * 6, wok, 8);
-    const a = makeCritter(kind, { root, body, head }, x, z, mulberry32(500 + i), { state: 'swim', target: { x, z }, size: 0 });
+    const a = makeCritter(kind, { root, body, head }, x, z, mulberry32(500 + i), { state: 'swim', target: { x, z }, size: 0, lake: LAKE });
     if (kind === 'swan') { if (swanLead) a.leader = swanLead; else swanLead = a; }
     list.push(a);
   }
@@ -2646,7 +3339,18 @@ function buildAnimals() {
       if (waterDepth(x, z) < -0.06) { if (landOK(x, z, 0.05)) shore.push({ x, z }); break; }
     }
   }
-  const shoreNear = (x, z) => shore.reduce((b, s) => (Math.hypot(s.x - x, s.z - z) < Math.hypot(b.x - x, b.z - z) ? s : b), shore[0] || { x, z });
+  // somewhere dry at the water's edge of the closest lake, or null with no lake nearby
+  const shoreNear = (x, z) => {
+    const L = lakesNear(x, z, 170).sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0];
+    if (!L) return null;
+    if (L.home) return shore.reduce((b, s) => (Math.hypot(s.x - x, s.z - z) < Math.hypot(b.x - x, b.z - z) ? s : b), shore[0] || { x, z });
+    const dx = x - L.x, dz = z - L.z, ang = Math.atan2((-dx * L.s + dz * L.c) / L.az, (dx * L.c + dz * L.s) / L.ax);
+    for (let k = 0.6; k < 1.4; k += 0.02) {
+      const [px, pz] = lakeEdge(L, ang, k);
+      if (waterDepth(px, pz) < -0.06) return landOK(px, pz, 0.05) ? { x: px, z: pz } : null;
+    }
+    return null;
+  };
   const rabbits = list.filter((a) => a.kind === 'rabbit'), foxes = list.filter((a) => a.kind === 'fox');
   const ctx = { t: 0, night: 0, herd, rabbits, shoreNear, threat: null, threatFor: null };
   // The nearest thing to be wary of: the visitor, and for rabbits also the fox.
@@ -2665,10 +3369,85 @@ function buildAnimals() {
   const UPDATE = { rabbit: updateRabbit, fox: updateFox, deer: updateDeer, duck: updateWaterBird, swan: updateWaterBird };
   const pastures = [[38, 13], [62, 18], [90, -6], [72, -44], [24, -42], [-26, 30]];
   herd.next = 50;
+  // Out in the world, animals left far behind turn up again somewhere around you (preferably out of
+  // sight, behind you); back home, everyone returns to where they started.
+  for (const a of list) a.orig = { x: a.p.x, z: a.p.z, home: { ...a.home }, route: a.route, state: a.state };
+  herd.orig = { x: herd.x, z: herd.z };
+  const deer = list.filter((a) => a.kind === 'deer'), fowl = list.filter((a) => a.kind === 'duck' || a.kind === 'swan');
+  const camDir = new V3();
+  function spot(f, r0, r1, ok) {
+    camera.getWorldDirection(camDir);
+    const back = Math.atan2(-camDir.x, -camDir.z);
+    for (let i = 0; i < 40; i++) {
+      const ang = back + (rnd() - 0.5) * (i < 24 ? 2.6 : TAU), r = lerp(r0, r1, rnd());
+      const x = f.x + Math.sin(ang) * r, z = f.z + Math.cos(ang) * r;
+      if (ok(x, z)) return { x, z };
+    }
+    return null;
+  }
+  function moveTo(a, x, z) {
+    a.p.set(x, 0, z); a.target = { x, z }; a.state = a.kind === 'fox' ? 'trot' : a.kind === 'deer' ? 'graze' : a.kind === 'rabbit' ? 'graze' : 'swim';
+    a.timer = 1 + rnd() * 3; a.hopT = -1; a.speed = 0; a.drinking = false; a.prey = null;
+    a.rig.root.position.set(x, a.lake ? a.lake.wl : heightAt(x, z), z);
+  }
+  function goHome() {
+    for (const a of list) {
+      if (a.lake) a.lake = LAKE;
+      a.home = { ...a.orig.home }; if (a.orig.route) { a.route = a.orig.route; a.wp = 1; }
+      moveTo(a, a.orig.x, a.orig.z);
+    }
+    herd.x = herd.orig.x; herd.z = herd.orig.z;
+  }
+  function follow(f) {
+    const far = (x, z, r) => Math.hypot(x - f.x, z - f.z) > r;
+    for (const a of list) {
+      if (a.kind === 'rabbit' && far(a.p.x, a.p.z, 220)) {
+        const s = spot(f, 60, 150, (x, z) => landOK(x, z, 0.3));
+        if (s) { a.home = { x: s.x, z: s.z }; moveTo(a, s.x, s.z); }
+      } else if (a.kind === 'fox' && far(a.p.x, a.p.z, 240)) {
+        const s = spot(f, 80, 160, (x, z) => landOK(x, z, 0.3));
+        if (!s) continue;
+        const route = [];
+        for (let k = 0; k < 8; k++) {
+          const ang = (k / 8) * TAU + rnd() * 0.4, r = 35 + rnd() * 30, x = s.x + Math.sin(ang) * r, z = s.z + Math.cos(ang) * r;
+          if (landOK(x, z, 0.3)) route.push({ x, z });
+        }
+        if (route.length < 3) route.push({ x: s.x, z: s.z }, { x: s.x + 6, z: s.z + 6 }, { x: s.x - 6, z: s.z });
+        a.route = route; a.wp = 0;
+        moveTo(a, s.x, s.z);
+      }
+    }
+    if (far(herd.x, herd.z, 260)) {
+      const s = spot(f, 90, 170, (x, z) => landOK(x, z, 0.3));
+      if (s) {
+        herd.x = s.x; herd.z = s.z;
+        for (const a of deer) { const q = pickNear(rnd, s.x, s.z, 1, 7, landOK); moveTo(a, q.x, q.z); }
+      }
+    }
+    // the water birds move to the nearest lake once theirs is far behind
+    const L = worldLakes.nearest();
+    if (L !== fowl[0].lake && worldLakes.nearestDist() < 400 && far(fowl[0].lake.x, fowl[0].lake.z, 380)) {
+      const ok = waterOK(0.6);
+      for (const a of fowl) {
+        a.lake = L;
+        let x = L.x, z = L.z;
+        for (let k = 0; k < 40; k++) { const [px, pz] = lakeEdge(L, rnd() * TAU, 0.75 * Math.sqrt(rnd())); if (ok(px, pz)) { x = px; z = pz; break; } }
+        moveTo(a, x, z);
+      }
+    }
+  }
   function update(dt, t, threat, night, cam) {
     ctx.t = t; ctx.threat = threat; ctx.night = night;
+    const f = threat || cam, atHome = Math.hypot(f.x - ROAM.x, f.z - ROAM.z) < 220;
+    if (atHome && !ROAM.on) goHome();
+    ROAM.on = atHome;
+    if (!atHome) follow(f);
     herd.next -= dt;
-    if (herd.next < 0) { const p = pastures[Math.floor(rnd() * pastures.length)]; herd.x = p[0]; herd.z = p[1]; herd.next = 50 + rnd() * 40; }
+    if (herd.next < 0) {
+      if (atHome) { const p = pastures[Math.floor(rnd() * pastures.length)]; herd.x = p[0]; herd.z = p[1]; }
+      else { const p = pickNear(rnd, herd.x, herd.z, 15, 45, landOK); herd.x = p.x; herd.z = p.z; }
+      herd.next = 50 + rnd() * 40;
+    }
     for (const a of list) {
       const far = Math.hypot(a.p.x - cam.x, a.p.z - cam.z);
       a.rig.root.visible = far < 320;
@@ -2699,8 +3478,16 @@ function buildBirds() {
   mesh.frustumCulled = false;
   const br = mulberry32(61);
   const birds = Array.from({ length: n }, (_, i) => ({ a: i * 0.35 + br() * 0.2, r: 70 + br() * 25, h: 55 + br() * 14, s: 0.06 + br() * 0.01 }));
-  const center = new V3(-170, TREE_BASE, -330);
+  const center = new V3(-170, TREE_BASE, -330), home = center.clone();
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new V3(1.4, 1.4, 1.4), pos = new V3(), e3 = new THREE.Euler();
+  // the flock wheels somewhere a few hundred metres off, wherever you are
+  function follow(f, atHome) {
+    if (atHome) { center.copy(home); return; }
+    if (Math.hypot(center.x - f.x, center.z - f.z) < 650) return;
+    const a = br() * TAU, r = 280 + br() * 140;
+    center.set(f.x + Math.sin(a) * r, 0, f.z + Math.cos(a) * r);
+    center.y = heightAt(center.x, center.z);
+  }
   function update(dt) {
     birds.forEach((b, i) => {
       b.a += b.s * dt;
@@ -2712,7 +3499,7 @@ function buildBirds() {
     mesh.instanceMatrix.needsUpdate = true;
   }
   update(0);
-  return { mesh, update };
+  return { mesh, update, follow };
 }
 
 function buildMotes() {
@@ -2831,13 +3618,25 @@ function buildButterflies(n) {
     const h = i % 3 === 0 ? { x: LAKE.x - 30 + rnd() * 12, z: LAKE.z + 12 + rnd() * 10 } : HOT[Math.floor(rnd() * HOT.length)];
     homes.push({ x: h.x + (rnd() - 0.5) * 8, z: h.z + (rnd() - 0.5) * 8, s: 0.6 + rnd() * 0.6, seed: rnd() * 100, last: new V3(), yaw: 0 });
   }
+  // away from home, butterflies left behind flutter up again somewhere near you
+  const orig = homes.map((b) => ({ x: b.x, z: b.z }));
+  let wasHome = true;
+  function follow(f, home) {
+    if (home) { if (!wasHome) homes.forEach((b, i) => { b.x = orig[i].x; b.z = orig[i].z; }); wasHome = true; return; }
+    wasHome = false;
+    for (const b of homes) if (Math.hypot(b.x - f.x, b.z - f.z) > 55)
+      for (let k = 0; k < 12; k++) {
+        const a = rnd() * TAU, r = 12 + rnd() * 35, x = f.x + Math.sin(a) * r, z = f.z + Math.cos(a) * r;
+        if (waterDepth(x, z) < -0.2) { b.x = x; b.z = z; break; }
+      }
+  }
   function update(t, visible) {
     mesh.visible = visible;
     if (!visible) return;
     homes.forEach((b, i) => {
       const k = t * 0.09 * b.s + b.seed;
       const x = b.x + 5 * nA(k, b.seed), z = b.z + 5 * nB(k + 7.7, b.seed);
-      const y = Math.max(heightAt(x, z), WL + 0.1) + 0.45 + 0.4 * nC(k * 2.3, b.seed) + 0.05 * Math.sin(t * 7 + b.seed);
+      const y = Math.max(heightAt(x, z), waterLevelAt(x, z) + 0.1) + 0.45 + 0.4 * nC(k * 2.3, b.seed) + 0.05 * Math.sin(t * 7 + b.seed);
       p.set(x, y, z);
       const dx = x - b.last.x, dz = z - b.last.z;
       if (dx * dx + dz * dz > 1e-8) b.yaw = Math.atan2(dx, dz);
@@ -2848,7 +3647,7 @@ function buildButterflies(n) {
     });
     mesh.instanceMatrix.needsUpdate = true;
   }
-  return { mesh, update };
+  return { mesh, update, follow };
 }
 
 // Fireflies at night: blinking green-gold points along the shore, hedges and under the tree.
@@ -2893,6 +3692,24 @@ function buildFireflies(n) {
   const pts = new THREE.Points(g, mat);
   pts.frustumCulled = false;
   pts.userData.scale = mat.uniforms.uScale;
+  // away from home they gather around you instead, half of them along the nearest shore
+  const orig = pos.slice();
+  let wasHome = true;
+  pts.userData.follow = (f, home) => {
+    if (home) { if (!wasHome) { pos.set(orig); g.attributes.position.needsUpdate = true; } wasHome = true; return; }
+    wasHome = false;
+    let changed = false;
+    const L = worldLakes.nearestDist() < 50 ? worldLakes.nearest() : null;
+    for (let i = 0; i < n; i++) {
+      if (Math.hypot(pos[i * 3] - f.x, pos[i * 3 + 2] - f.z) < 50) continue;
+      let x, z;
+      if (L && rnd() < 0.5) [x, z] = lakeEdge(L, rnd() * TAU, lerp(0.9, 1.25, rnd()));
+      else { const a = rnd() * TAU, r = 6 + rnd() * 38; x = f.x + Math.sin(a) * r; z = f.z + Math.cos(a) * r; }
+      pos[i * 3] = x; pos[i * 3 + 1] = Math.max(heightAt(x, z), waterLevelAt(x, z)) + 0.3 + rnd() * 1.8; pos[i * 3 + 2] = z;
+      changed = true;
+    }
+    if (changed) g.attributes.position.needsUpdate = true;
+  };
   return pts;
 }
 
@@ -2902,9 +3719,18 @@ function buildBats(birdMesh) {
   const mesh = new THREE.InstancedMesh(birdMesh.geometry, birdMesh.material, n);
   mesh.frustumCulled = false;
   const rnd = mulberry32(13);
-  const bats = Array.from({ length: n }, (_, i) => ({ a: rnd() * TAU, s: 0.9 + rnd() * 0.6, r: 7 + rnd() * 9, h: 5 + rnd() * 8, cx: i < 3 ? -1 : LAKE.x - 12, cz: i < 3 ? 0 : LAKE.z, seed: rnd() * 10 }));
+  const bats = Array.from({ length: n }, (_, i) => ({ a: rnd() * TAU, s: 0.9 + rnd() * 0.6, r: 7 + rnd() * 9, h: 5 + rnd() * 8, cx: i < 3 ? -1 : LAKE.x - 12, cz: i < 3 ? 0 : LAKE.z, y: TREE_BASE, seed: rnd() * 10 }));
+  const orig = bats.map((b) => ({ cx: b.cx, cz: b.cz, y: b.y }));
+  let wasHome = true;
+  function follow(f, home) {
+    if (home) { if (!wasHome) bats.forEach((b, i) => Object.assign(b, orig[i])); wasHome = true; return; }
+    wasHome = false;
+    for (const b of bats) if (Math.hypot(b.cx - f.x, b.cz - f.z) > 70) {
+      b.cx = f.x + (rnd() * 2 - 1) * 25; b.cz = f.z + (rnd() * 2 - 1) * 25; b.y = heightAt(b.cx, b.cz);
+    }
+  }
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e3 = new THREE.Euler(0, 0, 0, 'YXZ'), sv = new V3(0.22, 0.22, 0.22), p = new V3(), p2 = new V3();
-  const at = (b, a, out) => out.set(b.cx + Math.cos(a) * b.r + 2.2 * Math.sin(a * 3.1 + b.seed), TREE_BASE + b.h + 2 * Math.sin(a * 2.3 + b.seed), b.cz + Math.sin(a) * b.r + 2.2 * Math.cos(a * 2.7 + b.seed));
+  const at = (b, a, out) => out.set(b.cx + Math.cos(a) * b.r + 2.2 * Math.sin(a * 3.1 + b.seed), b.y + b.h + 2 * Math.sin(a * 2.3 + b.seed), b.cz + Math.sin(a) * b.r + 2.2 * Math.cos(a * 2.7 + b.seed));
   function update(dt, visible) {
     mesh.visible = visible;
     if (!visible) return;
@@ -2917,7 +3743,7 @@ function buildBats(birdMesh) {
     });
     mesh.instanceMatrix.needsUpdate = true;
   }
-  return { mesh, update };
+  return { mesh, update, follow };
 }
 
 /* ------------------------------------------------------------------ */
@@ -3066,7 +3892,7 @@ const GradeShader = {
 /* ------------------------------------------------------------------ */
 /*  Build everything                                                   */
 /* ------------------------------------------------------------------ */
-let swing, birds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree;
+let swing, birds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes;
 
 async function init() {
   await step('Painting the sky…');
@@ -3088,7 +3914,8 @@ async function init() {
   scene.add(hemiLight);
 
   await step('Shaping the land…');
-  scene.add(buildTerrain());
+  terrain = buildTerrain();
+  scene.add(terrain.group);
 
   await step('Growing the tree…');
   const bark = makeBark();
@@ -3104,13 +3931,17 @@ async function init() {
 
   await step('Filling the lake…');
   lake = buildLake(woodTex);
+  worldLakes = buildWorldLakes(lake.water);
+  scene.add(worldLakes.group);
   scene.add(lake.group);
 
   await step('Sowing the meadow…');
   grass = buildGrass(Q.near, Q.far);
   scene.add(grass);
-  scene.add(buildWoods());
-  scene.add(buildShrubs());
+  forest = buildForest(homeWoods(), leafTex);
+  scene.add(forest.group);
+  grassTiles = buildGrassTiles();
+  scene.add(grassTiles.group);
 
   await step('Waking the animals…');
   animals = buildAnimals();
@@ -3157,7 +3988,8 @@ async function init() {
     camera.position.set(cx, TREE_BASE + cy, cz); controls.target.set(lx, TREE_BASE + ly, lz); controls.update(); setPressed(null);
   }
   if (start === 'walk') enterWalk();
-  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
+  settleWorld();
+  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, forestTile, lakeAt, lakeEdge, cellLake, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
 
   renderer.compile(scene, camera);
   composer.render(0.016);
@@ -3259,11 +4091,13 @@ function goTo(name, instant = false) {
   if (player.mode !== 'orbit') exitWalk();
   const v = VIEWS[name]();
   setPressed(name);
-  if (instant || reducedMotion) {
+  const far = camera.position.distanceTo(v.pos) > 400; // coming back from far away: jump straight there
+  if (instant || reducedMotion || far) {
     camera.position.copy(v.pos);
     camera.fov = v.fov; camera.updateProjectionMatrix();
     if (controls) { controls.target.copy(v.target); controls.update(); } else camera.lookAt(v.target);
     tween = null;
+    if (far && terrain) settleWorld();
     return;
   }
   tween = { t: 0, dur: 2.4, p0: camera.position.clone(), t0: controls.target.clone(), f0: camera.fov, p1: v.pos, t1: v.target, f1: v.fov };
@@ -3298,7 +4132,18 @@ function enterWalk() {
     setPressed(null);
     const c = camera.position;
     let sx = c.x, sz = c.z;
-    if (Math.hypot(sx - ROAM.x, sz - ROAM.z) > ROAM.r + 15 || c.y - heightAt(sx, sz) > 6 || waterDepth(sx, sz) > 0.3) { sx = CAM_HOME.x; sz = CAM_HOME.z; }
+    if (c.y - heightAt(sx, sz) > 6 || waterDepth(sx, sz) > 0.3) {
+      // start on the ground below the view: the nearest dry spot ahead of the camera
+      const dir = camera.getWorldDirection(new V3());
+      const f = Math.hypot(dir.x, dir.z) > 0.01 ? Math.atan2(dir.x, dir.z) : 0;
+      let best = null;
+      for (let r = 4; r < 400 && !best; r *= 1.35)
+        for (let k = 0; k < 12 && !best; k++) {
+          const a = f + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.5, x = sx + Math.sin(a) * r, z = sz + Math.cos(a) * r;
+          if (waterDepth(x, z) < -0.2 && !onJetty(x, z, 0.5)) best = [x, z];
+        }
+      if (Math.hypot(sx - CAM_HOME.x, sz - CAM_HOME.z) < 250 || !best) { sx = CAM_HOME.x; sz = CAM_HOME.z; } else [sx, sz] = best;
+    }
     player.pos.set(sx, groundAt(sx, sz), sz);
     player.vel.set(0, 0, 0);
     const dir = camera.getWorldDirection(new V3());
@@ -3448,7 +4293,7 @@ function updateWalk(dt) {
   if (im > 0.1 && !p.moved) { p.moved = true; setTimeout(() => $('walkHelp').classList.add('gone'), 2500); }
   const run = keys.has('ShiftLeft') || keys.has('ShiftRight') || joy.mag > 0.86;
   const onDeck = onJetty(p.pos.x, p.pos.z) && p.pos.y > JETTY.top - 0.3;
-  const depth = onDeck ? -1 : WL - heightAt(p.pos.x, p.pos.z);
+  const depth = onDeck ? -1 : waterDepth(p.pos.x, p.pos.z);
   const swimming = depth > 1.1;
   let speed = swimming ? (run ? 2.4 : 1.6) : run ? 7.2 : 3.4;
   if (!swimming && depth > 0) speed *= lerp(1, 0.4, clamp(depth / 1.1, 0, 1));
@@ -3458,7 +4303,7 @@ function updateWalk(dt) {
   p.vel.x += (wx - p.vel.x) * Math.min(1, grip * dt);
   p.vel.z += (wz - p.vel.z) * Math.min(1, grip * dt);
   if (swimming) {
-    const float = WL - EYE + 0.3 + 0.04 * Math.sin(U.uTime.value * 1.6);
+    const float = waterLevelAt(p.pos.x, p.pos.z) - EYE + 0.3 + 0.04 * Math.sin(U.uTime.value * 1.6);
     p.vel.y = (float - p.pos.y) * 3;
     p.onGround = false;
   } else {
@@ -3467,12 +4312,10 @@ function updateWalk(dt) {
   }
   p.jump = false;
   let nx = p.pos.x + p.vel.x * dt, nz = p.pos.z + p.vel.z * dt;
-  for (const [cx, cz, cr] of COLLIDERS) {
+  for (const [cx, cz, cr] of obstaclesNear(nx, nz, 0.6, 'coll', _obsW)) {
     const dx = nx - cx, dz = nz - cz, d = Math.hypot(dx, dz), m = cr + 0.28;
     if (d < m && d > 1e-5) { nx = cx + (dx / d) * m; nz = cz + (dz / d) * m; }
   }
-  const bx = nx - ROAM.x, bz = nz - ROAM.z, bd = Math.hypot(bx, bz), BR = ROAM.r + 25;
-  if (bd > BR) { nx = ROAM.x + (bx / bd) * BR; nz = ROAM.z + (bz / bd) * BR; }
   // can't climb onto the jetty from the water, or up a step taller than a knee
   const gNew = groundAt(nx, nz);
   if (gNew - p.pos.y > 0.55) { nx = p.pos.x; nz = p.pos.z; p.vel.x *= -0.2; p.vel.z *= -0.2; }
@@ -3583,6 +4426,85 @@ let stillFrames = params.has('still') ? +(params.get('still') || 3) : 0; // for 
 let fishT = 4;
 const fishRnd = mulberry32(99);
 
+// Things that only exist around home are skipped when you are far away; close-up grass tiles only
+// join the hand-sown meadow when you walk in it, so the home viewpoints look as they always have.
+const leafyWanted = () => player.mode !== 'orbit' || Math.hypot(camera.position.x, camera.position.z) > 200;
+function updateHomeVisibility() {
+  const c = camera.position, dHome = Math.hypot(c.x, c.z);
+  grass.visible = Math.hypot(c.x - 20, c.z + 5) < 480;
+  tree.group.visible = swing.group.visible = dHome < 3000;
+  grassTiles.kinds.near.group.visible = player.mode !== 'orbit' || dHome > 200;
+  // the mist thins around the tree at home, and around you elsewhere
+  const k = smooth(60, 250, Math.hypot(c.x - U.uTreeXZ.value.x, c.z - U.uTreeXZ.value.y));
+  U.uClearXZ.value.set(lerp(U.uTreeXZ.value.x, c.x, k), lerp(U.uTreeXZ.value.y, c.z, k));
+}
+
+// Where life gathers: at home, the meadow; anywhere else, around you.
+function followLife() {
+  const f = player.mode === 'orbit' ? camera.position : player.pos;
+  const home = Math.hypot(f.x - ROAM.x, f.z - ROAM.z) < 220;
+  birds.follow(f, home);
+  bats.follow(f, home);
+  butterflies.follow(f, home);
+  fireflies.userData.follow(f, home);
+  if (home) motes.position.set(0, 0, 0);
+  else motes.position.set(f.x, heightAt(f.x, f.z) - TREE_BASE, f.z - 9);
+}
+
+// The sun's shadow box sits on the swing tree around home, and on you once you have wandered off,
+// snapped to whole shadow-map texels so the shadows don't shimmer as you walk.
+const _lx = new V3(), _ly = new V3(), _focus = new V3(), Y_UP = new V3(0, 1, 0);
+function placeSun() {
+  if (!sunLight) return;
+  const dir = U.uLightDir.value, sc = sunLight.shadow.camera;
+  const f = player.mode === 'orbit' ? camera.position : player.pos;
+  const atTree = Math.hypot(f.x - SUN_TARGET.x, f.z - SUN_TARGET.z) < 140;
+  const half = atTree ? 16 : 26;
+  if (sc.right !== half) { sc.left = -half; sc.right = half; sc.top = half; sc.bottom = atTree ? -14 : -half; sc.updateProjectionMatrix(); }
+  if (atTree) _focus.copy(SUN_TARGET);
+  else {
+    _focus.set(f.x, heightAt(f.x, f.z) + 4, f.z);
+    _lx.crossVectors(Y_UP, dir);
+    if (_lx.lengthSq() < 1e-6) _lx.set(1, 0, 0);
+    _lx.normalize();
+    _ly.crossVectors(dir, _lx);
+    const texel = (2 * half) / sunLight.shadow.mapSize.x, a = _focus.dot(_lx), b = _focus.dot(_ly);
+    _focus.addScaledVector(_lx, Math.round(a / texel) * texel - a).addScaledVector(_ly, Math.round(b / texel) * texel - b);
+  }
+  sunLight.target.position.copy(_focus);
+  sunLight.target.updateMatrixWorld();
+  sunLight.position.copy(_focus).addScaledVector(dir, 140);
+}
+
+// Build whatever is missing around the camera right away (after a jump across the world).
+function settleWorld() {
+  terrain.update(camera.position, Infinity);
+  forest.update(camera.position, Infinity, leafyWanted());
+  grassTiles.update(camera.position, Infinity);
+  worldLakes.update(camera.position, true);
+  updateHomeVisibility();
+}
+
+// Far from home, a line at the top says which way the swing is (north is -x, east is -z here).
+let homeDirT = 0;
+function updateHomeDir(dt) {
+  homeDirT -= dt;
+  if (homeDirT > 0) return;
+  homeDirT = 0.25;
+  const el = $('homeDir'), p = player.pos;
+  const dx = -0.5 - p.x, dz = 0.3 - p.z, d = Math.hypot(dx, dz);
+  const show = player.mode !== 'orbit' && d > 120;
+  el.classList.toggle('on', show);
+  if (!show) return;
+  const names = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+  const bearing = Math.atan2(-dz, -dx); // from north towards east
+  const name = names[((Math.round(bearing / (TAU / 8)) % 8) + 8) % 8];
+  const dist = d < 1000 ? `${Math.round(d / 10) * 10} m` : `${(d / 1000).toFixed(d < 10000 ? 1 : 0)} km`;
+  const rel = angDiff(player.yaw, Math.atan2(-dx, -dz));
+  el.querySelector('.arrow').style.transform = `rotate(${(-rel).toFixed(3)}rad)`;
+  el.querySelector('.txt').textContent = `The swing · ${dist} ${name}`;
+}
+
 function updatePushers() {
   const P = U.uPush.value;
   let k = 0;
@@ -3610,16 +4532,24 @@ function frame() {
       if (tween.t >= 1) tween = null;
     }
     controls.update();
-    const gy = Math.max(heightAt(camera.position.x, camera.position.z), WL) + 0.3;
+    const gy = Math.max(heightAt(camera.position.x, camera.position.z), waterLevelAt(camera.position.x, camera.position.z)) + 0.3;
     if (camera.position.y < gy) camera.position.y = gy;
   } else if (player.mode === 'walk') updateWalk(dt);
 
+  terrain.update(camera.position, 3);
+  forest.update(camera.position, 2, leafyWanted());
+  worldLakes.update(camera.position);
+  grassTiles.update(camera.position, 2.5);
+  updateHomeVisibility();
+  placeSun();
+  updateHomeDir(dt);
   swing.update(dt, t, U.uWind.value);
   if (player.mode === 'sit') updateSit(dt);
   sky.position.copy(camera.position);
 
   // life
   const h = TOD.hour;
+  followLife();
   birds.update(dt);
   birds.mesh.visible = TOD.day > 0.4;
   bats.update(dt, TOD.night > 0.25 && ((h > 19.9 && h < 23.2) || (h > 3.6 && h < 5.7)));
@@ -3631,9 +4561,10 @@ function frame() {
   updatePushers();
   fishT -= dt;
   if (fishT < 0) {
+    // fish rise in whichever lake is closest
     fishT = 3 + fishRnd() * 8;
-    const x = LAKE.x + (fishRnd() * 2 - 1) * 24, z = LAKE.z + (fishRnd() * 2 - 1) * 12;
-    if (waterDepth(x, z) > 0.8) addRipple(x, z, 1.1);
+    const L = worldLakes.nearest(), [x, z] = lakeEdge(L, fishRnd() * TAU, 0.75 * Math.sqrt(fishRnd()));
+    if (worldLakes.nearestDist() < 150 && waterDepth(x, z) > 0.8) addRipple(x, z, 1.1);
   }
 
   // sun on screen for the god rays
