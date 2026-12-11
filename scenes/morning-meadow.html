@@ -3004,13 +3004,13 @@ function makeRuinSite(i, j, L) {
     if (!lm && (Math.hypot(x - HOME_GRASS.x, z - HOME_GRASS.z) < 420 || heroShade(x, z) > 0)) continue;
     if (!lm && L && L.camp && Math.hypot(x - L.camp.x, z - L.camp.z) < R + 30) continue;
     let lo = Infinity, hi = -Infinity, wet = false;
-    for (let k = 0; k <= 12 && !wet; k++) {
-      const a = (k / 12) * TAU, rad = k === 12 ? 0 : R, px = x + Math.cos(a) * rad, pz = z + Math.sin(a) * rad;
-      if (waterDepth(px, pz) > -0.4) wet = true;
-      const h = heightAt(px, pz);
+    for (let k = 0; k <= 12; k++) {
+      const a = (k / 12) * TAU, rad = k === 12 ? 0 : R, h = heightAt(x + Math.cos(a) * rad, z + Math.sin(a) * rad);
       lo = Math.min(lo, h); hi = Math.max(hi, h);
     }
-    if (wet || hi - lo > 3.4 + R * 0.18 || hi > snowLine(x, z) - 120) continue;
+    if (hi - lo > 3.4 + R * 0.18 || hi > snowLine(x, z) - 120) continue;
+    for (let k = 0; k <= 12 && !wet; k++) if (waterDepth(x + (k === 12 ? 0 : Math.cos((k / 12) * TAU) * R), z + (k === 12 ? 0 : Math.sin((k / 12) * TAU) * R)) > -0.4) wet = true;
+    if (wet) continue;
     const site = { x, z, kind, rot, R, y0: lo, pieces: [], coll: [], landmark: !!lm };
     ruinLayout(site, mulberry32(Math.floor(rr() * 4294967296)));
     // colliders: rows of circles along every standing piece
@@ -3056,16 +3056,18 @@ function makeCampSite(i, j, L) {
       if (L && L.ruin && Math.hypot(x - L.ruin.x, z - L.ruin.z) < 30) continue;
       if (woodsMask(x, z) > 0.85) continue;
     }
+    // level (heights alone are cheap), then dry (water is dearer to look up), then, in the first few tries, by water
     let lo = Infinity, hi = -Infinity, wet = false;
-    for (let k = 0; k <= 8 && !wet; k++) {
-      const a = (k / 8) * TAU, d = k === 8 ? 0 : 5.5, px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d;
-      if (waterDepth(px, pz) > -0.3) wet = true;
-      const h = heightAt(px, pz); lo = Math.min(lo, h); hi = Math.max(hi, h);
+    for (let k = 0; k <= 8; k++) {
+      const a = (k / 8) * TAU, d = k === 8 ? 0 : 5.5, h = heightAt(x + Math.cos(a) * d, z + Math.sin(a) * d);
+      lo = Math.min(lo, h); hi = Math.max(hi, h);
     }
-    if (wet || hi - lo > 2.1 || hi > snowLine(x, z) - 60) continue;
-    if (!lm && tries < 3) { // the first few tries hold out for water close by
+    if (hi - lo > 2.1 || hi > snowLine(x, z) - 60) continue;
+    for (let k = 0; k <= 4 && !wet; k++) if (waterDepth(x + (k === 4 ? 0 : Math.cos(k * 1.571) * 5.5), z + (k === 4 ? 0 : Math.sin(k * 1.571) * 5.5)) > -0.3) wet = true;
+    if (wet) continue;
+    if (!lm && tries < 3) {
       let by = false;
-      for (let k = 0; k < 10 && !by; k++) for (const d of [13, 24, 36]) if (waterDepth(x + Math.cos(k * 0.628) * d, z + Math.sin(k * 0.628) * d) > 0) by = true;
+      for (let k = 0; k < 8 && !by; k++) for (const d of [15, 32]) if (!by && waterDepth(x + Math.cos(k * 0.785) * d, z + Math.sin(k * 0.785) * d) > 0) by = true;
       if (!by) continue;
     }
     return campLayout(x, z, mulberry32(Math.floor(rr() * 4294967296)), !!lm);
