@@ -738,12 +738,22 @@ const CAMP_COLL = (() => {
   out.push([CAMP.x + Math.cos(CAMP.pile[0]) * CAMP.pile[1], CAMP.z + Math.sin(CAMP.pile[0]) * CAMP.pile[1], 0.55]);
   return out;
 })();
-// no grass in the fire pit or through the logs
+// no grass in a fire pit, through the logs or in a tent (at home, and at the campsites out in the world)
+let ccI = 1e9, ccJ = 1e9, ccSite = null;
 function campClear(x, z) {
   const dx = x - CAMP.x, dz = z - CAMP.z, d2 = dx * dx + dz * dz;
-  if (d2 > 16) return false;
-  if (d2 < 1.15 * 1.15) return true;
-  for (const c of CAMP_COLL) if (Math.hypot(x - c[0], z - c[1]) < c[2] - 0.04) return true;
+  if (d2 < 16) {
+    if (d2 < 1.15 * 1.15) return true;
+    for (const c of CAMP_COLL) if (Math.hypot(x - c[0], z - c[1]) < c[2] - 0.04) return true;
+    return false;
+  }
+  if (Math.hypot(x - HOME_GRASS.x, z - HOME_GRASS.z) < 120) return false; // the other campsites are all further off
+  const i = Math.floor(x / FT), j = Math.floor(z / FT);
+  if (i !== ccI || j !== ccJ) { ccSite = campSite(i, j); ccI = LANDMARKS ? i : 1e9; ccJ = j; }
+  const S = ccSite;
+  if (!S || Math.abs(x - S.x) > 7 || Math.abs(z - S.z) > 7) return false;
+  if ((x - S.x) ** 2 + (z - S.z) ** 2 < 1.15 * 1.15) return true;
+  for (const c of S.coll) if (Math.hypot(x - c[0], z - c[1]) < c[2] - 0.04) return true;
   return false;
 }
 
@@ -790,7 +800,7 @@ const sunDir = SUN_POINT.clone().sub(CAM_HOME).normalize();
 
 // Small lights at night (each lights what is near it in every lit material): the wisps, then the warm
 // lights at home (campfire, jetty lantern, fairy lights in the oak).
-const NW_WISP = isMobile ? 5 : 8, NF_WARM = isMobile ? 4 : 6, NLIGHT = NW_WISP + NF_WARM;
+const NW_WISP = isMobile ? 5 : 8, NF_WARM = isMobile ? 4 : 6, NC_CAMP = isMobile ? 2 : 3, NLIGHT = NW_WISP + NF_WARM + NC_CAMP;
 const U = {
   uTime: { value: 0 },
   uWind: { value: 0.45 },
@@ -2900,10 +2910,11 @@ function makeForestTile(i, j) {
   }
   skip = false;
   // now and then the remains of an old building; trees that stood in it are taken out
-  const ruin = ruinSite(i, j);
-  if (ruin) for (let k = trees.length - 1; k >= 0; k--) if (Math.hypot(trees[k].x - ruin.x, trees[k].z - ruin.z) < ruin.R + 2.5) trees.splice(k, 1);
+  const ruin = ruinSite(i, j), camp = campSite(i, j);
+  const clear = (t) => (!ruin || Math.hypot(t.x - ruin.x, t.z - ruin.z) >= ruin.R + 2.5) && (!camp || Math.hypot(t.x - camp.x, t.z - camp.z) >= 7.5 + (t.kind === 'shrub' || t.kind === 'rock' ? 0 : 1.5));
+  for (let k = trees.length - 1; k >= 0; k--) if (!clear(trees[k])) trees.splice(k, 1);
   const home = homeForest.get(ftKey(i, j));
-  if (home) trees.push(...home);
+  if (home) for (const t of home) if (clear(t)) trees.push(t);
   for (const t of trees) {
     if (t.kind === 'pine') { t.sx *= 0.8; t.sz *= 0.8; t.sy *= 1.15; t.col = [t.col[1] * 0.95, t.col[1], t.col[1] * 0.95]; }
     if (t.kind === 'shrub') { coll.push([t.x, t.z, t.s * 0.5]); shrubs.push([t.x, t.z, t.s * 0.62]); }
@@ -2912,47 +2923,185 @@ function makeForestTile(i, j) {
   }
   if (i === 0 && j === -1) coll.push([0.05, -0.05, 0.8]); // the swing tree's trunk
   if (ruin) for (const c of ruin.coll) { coll.push(c); shrubs.push([c[0], c[1], c[2] + 0.3]); }
+  if (camp) for (const c of camp.coll) { coll.push(c); shrubs.push([c[0], c[1], c[2] + 0.3]); }
   if (i === Math.floor(CAMP.x / FT) && j === Math.floor(CAMP.z / FT)) for (const c of CAMP_COLL) { coll.push(c); shrubs.push([c[0], c[1], c[2] + 0.3]); }
   trees.sort((a, b) => a.rank - b.rank);
-  return { trees, coll, shrubs, ruin };
+  return { trees, coll, shrubs, ruin, camp };
 }
 
 /* ------------------------------------------------------------------ */
 /*  Ruins                                                              */
 /* ------------------------------------------------------------------ */
-// About one forest tile in seven holds a ruin, on level, dry ground below the snow, away from home
-// and out of the meadow view. Each is a list of stone blocks and drums (local to its centre) that
-// both its mesh and its colliders come from. Some stones carry runes that glow at night.
+// Close to half the forest tiles roll for a ruin, which then takes the first of a few spots there on fairly
+// level, dry ground below the snow, away from home and out of the meadow view. Each is a list of stone
+// blocks and drums (local to its centre) that both its mesh and its colliders come from. Some stones carry
+// runes that glow at night. One old tower is not left to chance: see homeLandmarks.
 const RUIN_KINDS = ['chapel', 'tower', 'temple', 'circle', 'arch'];
+const RUIN_MEMO = new Map();
 function ruinSite(i, j) {
-  const rr = mulberry32(Math.floor(hash2i(i, j, 5151) * 4294967296));
-  if (rr() > 0.25) return null;
-  const x = (i + 0.2 + 0.6 * rr()) * FT, z = (j + 0.2 + 0.6 * rr()) * FT;
-  if (Math.hypot(x - HOME_GRASS.x, z - HOME_GRASS.z) < 420 || heroShade(x, z) > 0) return null;
-  const kind = RUIN_KINDS[Math.floor(rr() * RUIN_KINDS.length)], rot = rr() * TAU;
-  const R = kind === 'chapel' ? 8 : kind === 'tower' ? 6 : kind === 'temple' ? 10 : kind === 'circle' ? 10 : 6;
-  let lo = Infinity, hi = -Infinity;
-  for (let k = 0; k <= 12; k++) {
-    const a = (k / 12) * TAU, rad = k === 12 ? 0 : R, px = x + Math.cos(a) * rad, pz = z + Math.sin(a) * rad;
-    const h = heightAt(px, pz);
-    if (waterDepth(px, pz) > -0.4) return null;
-    lo = Math.min(lo, h); hi = Math.max(hi, h);
-  }
-  if (hi - lo > 2.6 + R * 0.12 || hi > snowLine(x, z) - 120) return null;
-  const site = { x, z, kind, rot, R, y0: lo, pieces: [], coll: [] };
-  ruinLayout(site, mulberry32(Math.floor(rr() * 4294967296)));
-  // colliders: rows of circles along every standing piece
-  const c = Math.cos(rot), s = Math.sin(rot);
-  for (const p of site.pieces) {
-    if (p.lying || p.h < 0.7) continue;
-    const long = Math.max(p.w, p.d), short = Math.min(p.w, p.d), n = Math.max(1, Math.round(long / 0.8));
-    const ax = p.w >= p.d ? Math.cos(p.ry) : -Math.sin(p.ry), az = p.w >= p.d ? -Math.sin(p.ry) : -Math.cos(p.ry);
-    for (let k = 0; k < n; k++) {
-      const t = n === 1 ? 0 : (k / (n - 1) - 0.5) * (long - short);
-      const lx = p.x + ax * t, lz = p.z + az * t;
-      site.coll.push([x + lx * c - lz * s, z + lx * s + lz * c, short / 2 + 0.05]);
+  const key = ftKey(i, j);
+  if (RUIN_MEMO.has(key)) return RUIN_MEMO.get(key);
+  const L = homeLandmarks(), site = makeRuinSite(i, j, L);
+  if (L) RUIN_MEMO.set(key, site);
+  return site;
+}
+// Two places near home are picked rather than rolled: an old tower at the edge of the meadow's plateau,
+// whose top can be seen from the meadow (turn round from the first view), and a campsite by the water a
+// short walk off, down off the plateau. Picked once the hand-placed woods are known, so neither stands in them.
+let LANDMARKS = null;
+function homeLandmarks() {
+  if (LANDMARKS) return LANDMARKS;
+  if (!homeForest.size) return null;
+  const ex = HOME_GRASS.x, ez = HOME_GRASS.z, ey = heightAt(ex, ez) + 1.7;
+  const seen = (x, y, z) => {
+    for (let k = 1; k < 48; k++) { const t = k / 48; if (heightAt(lerp(ex, x, t), lerp(ez, z, t)) > lerp(ey, y, t) - 0.3) return false; }
+    return true;
+  };
+  const treesNear = (x, z, r) => {
+    for (let i = Math.floor((x - r - 3) / FT); i <= Math.floor((x + r + 3) / FT); i++)
+      for (let j = Math.floor((z - r - 3) / FT); j <= Math.floor((z + r + 3) / FT); j++)
+        for (const t of homeForest.get(ftKey(i, j)) || []) if (Math.hypot(t.x - x, t.z - z) < r + 0.05 * t.s) return true;
+    return false;
+  };
+  const rise = (x, z, R) => { // height range over the spot, or Infinity if any of it is wet
+    let lo = Infinity, hi = -Infinity;
+    for (let k = 0; k <= 12; k++) {
+      const a = (k / 12) * TAU, d = k === 12 ? 0 : R, px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d;
+      if (waterDepth(px, pz) > -0.5) return Infinity;
+      const h = heightAt(px, pz); lo = Math.min(lo, h); hi = Math.max(hi, h);
     }
+    return hi - lo;
+  };
+  const clearOfView = (x, z, R) => heroShade(x, z) === 0 && [0, 1, 2, 3].every((k) => heroShade(x + Math.cos(k * 1.571) * (R + 8), z + Math.sin(k * 1.571) * (R + 8)) === 0);
+  const pick = (r0, r1, R, lift, maxRise, ok) => {
+    for (let r = r0; r <= r1; r += 20) {
+      let best = null, bestY = -Infinity;
+      for (let k = 0; k < 72; k++) {
+        const a = (k / 72) * TAU, x = ex + Math.cos(a) * r, z = ez + Math.sin(a) * r, h = heightAt(x, z);
+        if (h <= bestY || !clearOfView(x, z, R) || h > snowLine(x, z) - 120 || !ok(x, z)) continue;
+        if (rise(x, z, R) > maxRise || treesNear(x, z, R + 4) || (lift !== null && !seen(x, h + lift, z))) continue;
+        best = { x, z }; bestY = h; // the highest such spot on the nearest ring that has one
+      }
+      if (best) return best;
+    }
+    return null;
+  };
+  const byWater = (x, z) => { for (let k = 0; k < 12; k++) for (const d of [12, 22, 34]) if (waterDepth(x + Math.cos(k * 0.524) * d, z + Math.sin(k * 0.524) * d) > 0) return true; return false; };
+  const ruin = pick(110, 400, 6, 7, 3.5, (x, z) => Math.hypot(x - CAMP.x, z - CAMP.z) > 50);
+  const camp = pick(200, 560, 5.5, null, 1.6, (x, z) => (!ruin || Math.hypot(x - ruin.x, z - ruin.z) > 80) && byWater(x, z));
+  LANDMARKS = { ruin, camp };
+  return LANDMARKS;
+}
+const inTile = (p, i, j) => p && Math.floor(p.x / FT) === i && Math.floor(p.z / FT) === j;
+function makeRuinSite(i, j, L) {
+  const rr = mulberry32(Math.floor(hash2i(i, j, 5151) * 4294967296));
+  const lm = L && inTile(L.ruin, i, j) ? L.ruin : null;
+  if (!lm && rr() > 0.45) return null;
+  const kind = lm ? 'tower' : RUIN_KINDS[Math.floor(rr() * RUIN_KINDS.length)], rot = rr() * TAU;
+  const R = kind === 'chapel' ? 8 : kind === 'tower' ? 6 : kind === 'temple' ? 10 : kind === 'circle' ? 10 : 6;
+  for (let tries = 0; tries < (lm ? 1 : 4); tries++) {
+    const x = lm ? lm.x : (i + 0.18 + 0.64 * rr()) * FT, z = lm ? lm.z : (j + 0.18 + 0.64 * rr()) * FT;
+    if (!lm && (Math.hypot(x - HOME_GRASS.x, z - HOME_GRASS.z) < 420 || heroShade(x, z) > 0)) continue;
+    if (!lm && L && L.camp && Math.hypot(x - L.camp.x, z - L.camp.z) < R + 30) continue;
+    let lo = Infinity, hi = -Infinity, wet = false;
+    for (let k = 0; k <= 12 && !wet; k++) {
+      const a = (k / 12) * TAU, rad = k === 12 ? 0 : R, px = x + Math.cos(a) * rad, pz = z + Math.sin(a) * rad;
+      if (waterDepth(px, pz) > -0.4) wet = true;
+      const h = heightAt(px, pz);
+      lo = Math.min(lo, h); hi = Math.max(hi, h);
+    }
+    if (wet || hi - lo > 3.4 + R * 0.18 || hi > snowLine(x, z) - 120) continue;
+    const site = { x, z, kind, rot, R, y0: lo, pieces: [], coll: [], landmark: !!lm };
+    ruinLayout(site, mulberry32(Math.floor(rr() * 4294967296)));
+    // colliders: rows of circles along every standing piece
+    const c = Math.cos(rot), s = Math.sin(rot);
+    for (const p of site.pieces) {
+      if (p.lying || p.h < 0.7) continue;
+      const long = Math.max(p.w, p.d), short = Math.min(p.w, p.d), n = Math.max(1, Math.round(long / 0.8));
+      const ax = p.w >= p.d ? Math.cos(p.ry) : -Math.sin(p.ry), az = p.w >= p.d ? -Math.sin(p.ry) : -Math.cos(p.ry);
+      for (let k = 0; k < n; k++) {
+        const t = n === 1 ? 0 : (k / (n - 1) - 0.5) * (long - short);
+        const lx = p.x + ax * t, lz = p.z + az * t;
+        site.coll.push([x + lx * c - lz * s, z + lx * s + lz * c, short / 2 + 0.05]);
+      }
+    }
+    return site;
   }
+  return null;
+}
+/* ------------------------------------------------------------------ */
+/*  Campsites                                                          */
+/* ------------------------------------------------------------------ */
+// About one forest tile in six has a quiet campsite: a ring of stones round a fire pit, logs and stumps
+// to sit on, often a tent and a woodpile, now and then a pot on a tripod or a lantern on a stake. They
+// like level, dry ground by a lake or a stream, out of deep woods and away from home and the first view.
+const CAMP_MEMO = new Map();
+function campSite(i, j) {
+  const key = ftKey(i, j);
+  if (CAMP_MEMO.has(key)) return CAMP_MEMO.get(key);
+  const L = homeLandmarks(), site = makeCampSite(i, j, L);
+  if (L) CAMP_MEMO.set(key, site);
+  return site;
+}
+function makeCampSite(i, j, L) {
+  const rr = mulberry32(Math.floor(hash2i(i, j, 6262) * 4294967296));
+  const lm = L && inTile(L.camp, i, j) ? L.camp : null;
+  if (!lm && rr() > 0.45) return null;
+  const ruin = lm ? null : ruinSite(i, j);
+  for (let tries = 0; tries < (lm ? 1 : 8); tries++) {
+    const x = lm ? lm.x : (i + 0.1 + 0.8 * rr()) * FT, z = lm ? lm.z : (j + 0.1 + 0.8 * rr()) * FT;
+    if (!lm) {
+      if (Math.hypot(x - HOME_GRASS.x, z - HOME_GRASS.z) < 380 || heroShade(x, z) > 0) continue;
+      if (ruin && Math.hypot(x - ruin.x, z - ruin.z) < ruin.R + 14) continue;
+      if (L && L.ruin && Math.hypot(x - L.ruin.x, z - L.ruin.z) < 30) continue;
+      if (woodsMask(x, z) > 0.85) continue;
+    }
+    let lo = Infinity, hi = -Infinity, wet = false;
+    for (let k = 0; k <= 8 && !wet; k++) {
+      const a = (k / 8) * TAU, d = k === 8 ? 0 : 5.5, px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d;
+      if (waterDepth(px, pz) > -0.3) wet = true;
+      const h = heightAt(px, pz); lo = Math.min(lo, h); hi = Math.max(hi, h);
+    }
+    if (wet || hi - lo > 2.1 || hi > snowLine(x, z) - 60) continue;
+    if (!lm && tries < 3) { // the first few tries hold out for water close by
+      let by = false;
+      for (let k = 0; k < 10 && !by; k++) for (const d of [13, 24, 36]) if (waterDepth(x + Math.cos(k * 0.628) * d, z + Math.sin(k * 0.628) * d) > 0) by = true;
+      if (!by) continue;
+    }
+    return campLayout(x, z, mulberry32(Math.floor(rr() * 4294967296)), !!lm);
+  }
+  return null;
+}
+const TENT_COLS = [[0.62, 0.46, 0.24], [0.4, 0.45, 0.28], [0.6, 0.32, 0.2], [0.72, 0.67, 0.55], [0.32, 0.42, 0.5], [0.26, 0.36, 0.26], [0.47, 0.31, 0.38]];
+// Angles from +x, distances from the fire (like CAMP's); colliders in world space.
+function campLayout(x, z, r, landmark) {
+  const R = (a, b) => a + (b - a) * r();
+  const face = r() * TAU; // the tent stands this way from the fire; the seats face it from the other side
+  const site = { x, z, y: heightAt(x, z), seed: r() * 1000, benches: [], stumps: [], pile: null, tent: null, tripod: false, lantern: null, landmark, coll: [[x, z, 1.05]] };
+  const nSeat = 1 + Math.floor(r() * 3);
+  for (let k = 0; k < nSeat; k++) {
+    const a = face + Math.PI + (k - (nSeat - 1) / 2) * R(1.05, 1.35) + R(-0.12, 0.12);
+    if (r() < 0.7) site.benches.push([a, R(2.25, 2.5), R(1.6, 2.2)]); else site.stumps.push([a, R(1.95, 2.25)]);
+  }
+  if (landmark || r() < 0.8) {
+    const ci = Math.floor(r() * TENT_COLS.length);
+    site.tent = { a: face + R(-0.3, 0.3), r: R(4.3, 5.1), L: R(2.1, 2.6), W: R(1.6, 2.0), H: R(1.15, 1.4), col: TENT_COLS[ci] };
+  }
+  if (r() < 0.7) site.pile = [face + (r() < 0.5 ? 1 : -1) * R(1.35, 1.9), R(2.8, 3.3)];
+  site.tripod = r() < 0.35;
+  if (site.tent && (landmark || r() < 0.55)) site.lantern = [site.tent.a + (r() < 0.5 ? 1 : -1) * R(0.42, 0.55), site.tent.r - R(0.2, 0.6)];
+  const P = (a, d) => [x + Math.cos(a) * d, z + Math.sin(a) * d];
+  for (const [a, d, len] of site.benches) {
+    const [bx, bz] = P(a, d), tx = -Math.sin(a), tz = Math.cos(a);
+    for (let k = -1; k <= 1; k++) site.coll.push([bx + tx * k * len * 0.36, bz + tz * k * len * 0.36, 0.34]);
+  }
+  for (const [a, d] of site.stumps) site.coll.push([...P(a, d), 0.38]);
+  if (site.pile) site.coll.push([...P(...site.pile), 0.55]);
+  if (site.tent) {
+    const T = site.tent, [tx, tz] = P(T.a, T.r), ux = Math.cos(T.a), uz = Math.sin(T.a);
+    for (const o of [-0.28, 0.28]) site.coll.push([tx + ux * o * T.L, tz + uz * o * T.L, T.W * 0.5]);
+  }
+  if (site.lantern) site.coll.push([...P(...site.lantern), 0.12]);
   return site;
 }
 function ruinLayout(site, r) {
@@ -2987,7 +3136,7 @@ function ruinLayout(site, r) {
     block({ w: 1.2, h: 0.9, d: 2.2, x: L / 2 - 1.6, z: 0, y: -0.2, rune: 2, tone: 0.9 });  // the altar
     rubble(Math.round(R(10, 18)), site.R);
   } else if (site.kind === 'tower') {
-    const Rt = R(3, 4.3), H = R(6, 11), n = 26, door = Math.floor(r() * n);
+    const Rt = R(3, 4.3), H = site.landmark ? R(10.5, 12.5) : R(6, 11), n = 26, door = Math.floor(r() * n);
     for (let k = 0; k < n; k++) {
       const a = (k / n) * TAU, prof = 0.55 + 0.45 * Math.cos(a * 1 + R(-0.3, 0.3)) * 0.5 + 0.25 * Math.sin(a * 3 + 1);
       const h = k === door || k === (door + 1) % n ? 0.4 : H * clamp(prof + R(-0.06, 0.06), 0.18, 1);
@@ -5203,8 +5352,9 @@ function buildFireflies(n) {
 function buildWisps() {
   const NW = NW_WISP, TRAIL = 16, N = NW * (TRAIL + 1);
   const rnd = mulberry32(777);
-  // mostly warm (amber, gold, rose, peach), with a cool one or two for the magic
-  const PAL = [[1.0, 0.62, 0.28], [1.0, 0.8, 0.42], [1.0, 0.5, 0.45], [0.3, 1.0, 0.82], [1.0, 0.7, 0.5], [0.72, 0.45, 1.0], [1.0, 0.66, 0.32], [0.98, 0.86, 0.5]];
+  // warm ones (amber, gold, rose) between light blues and purples, so any few of them make a mix; strong
+  // colours, as the night's exposure would wash paler ones out to white
+  const PAL = [[1.0, 0.5, 0.15], [0.18, 0.6, 1.0], [0.66, 0.26, 1.0], [1.0, 0.74, 0.22], [0.3, 0.82, 1.0], [1.0, 0.36, 0.42], [0.46, 0.24, 1.0], [0.18, 1.0, 0.74]];
   const wisps = Array.from({ length: NW }, (_, i) => ({
     p: new V3(0, -1e5, 0), v: new V3(), a: new V3(1e9, 0, 1e9), t: 0, fade: 0, ph: rnd() * 50, col: PAL[i % PAL.length], trail: [], tt: 0,
   }));
@@ -5227,8 +5377,11 @@ function buildWisps() {
       varying vec3 vC;
       void main() {
         float r = length(gl_PointCoord - 0.5) * 2.0;
-        float a = exp(-r * r * 9.0) * 1.4 + exp(-r * r * 2.2) * 0.3;
-        gl_FragColor = vec4(vC * a * (1.0 - smoothstep(0.85, 1.0, r)), 1.0);
+        // a small white-hot heart in a coloured glow
+        vec3 c = vC * (exp(-r * r * 24.0) * 1.8 + exp(-r * r * 3.6) * 0.34);
+        float m = max(c.r, max(c.g, c.b));
+        if (m > 1.0) c = mix(c / m, vec3(1.0), clamp((m - 1.0) * 0.25, 0.0, 0.55));
+        gl_FragColor = vec4(c * (1.0 - smoothstep(0.85, 1.0, r)), 1.0);
       }`,
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   });
@@ -5241,7 +5394,7 @@ function buildWisps() {
   function anchor(w, f) {
     camera.getWorldDirection(fwd);
     const fa = Math.atan2(fwd.z, fwd.x), ahead = () => (rnd() < 0.75 ? fa + (rnd() - 0.5) * 2.2 : rnd() * TAU);
-    const ruinsHere = ruins ? ruins.near(f.x, f.z, 140) : [], homeTree = Math.hypot(f.x, f.z) < 110;
+    const ruinsHere = ruins ? ruins.near(f.x, f.z, 140) : [], campsHere = camps ? camps.near(f.x, f.z, 120) : [], homeTree = Math.hypot(f.x, f.z) < 110;
     obstaclesNear(f.x, f.z, 40, 'coll', obs);
     let x = f.x, y = 0, z = f.z;
     for (let tries = 0; tries < 6; tries++) {
@@ -5249,6 +5402,9 @@ function buildWisps() {
       if (ruinsHere.length && k < 0.5) {
         const s = ruinsHere[Math.floor(rnd() * ruinsHere.length)], a = rnd() * TAU, d = rnd() * (s.R + 2);
         x = s.x + Math.cos(a) * d; z = s.z + Math.sin(a) * d; y = heightAt(x, z) + 0.8 + rnd() * 3;
+      } else if (campsHere.length && k < 0.62) {
+        const S = campsHere[Math.floor(rnd() * campsHere.length)], a = rnd() * TAU, d = 3 + rnd() * 5;
+        x = S.x + Math.cos(a) * d; z = S.z + Math.sin(a) * d; y = heightAt(x, z) + 1.2 + rnd() * 2.5;
       } else if (homeTree && k < 0.35) {
         const a = rnd() * TAU, d = 2.5 + rnd() * 9;
         x = Math.cos(a) * d; z = Math.sin(a) * d; y = TREE_BASE + 1 + rnd() * 6;
@@ -5297,7 +5453,7 @@ function buildWisps() {
       if (w.p.y < gy) w.p.y = gy;
       if (w.t > 0) w.fade = Math.min(1, w.fade + dt * 0.6);
       const flick = 0.82 + 0.12 * Math.sin(time * 3.1 + w.ph) + 0.06 * Math.sin(time * 7.7 + w.ph * 2);
-      const I = 2.2 * flick * w.fade * on;
+      const I = 2.9 * flick * w.fade * on;
       U.uWispP.value[i].set(w.p.x, w.p.y, w.p.z, I);
       U.uWispC.value[i].set(w.col[0], w.col[1], w.col[2], 0.45);
       // the trail: a spark dropped every so often, sinking and fading
@@ -5305,17 +5461,17 @@ function buildWisps() {
       if (w.tt <= 0) { w.tt = 0.09; w.trail.unshift({ x: w.p.x + (rnd() - 0.5) * 0.3, y: w.p.y + (rnd() - 0.5) * 0.3, z: w.p.z + (rnd() - 0.5) * 0.3, age: 0 }); if (w.trail.length > TRAIL) w.trail.pop(); }
       const b = i * (TRAIL + 1);
       put(pos, b, w.p.x, w.p.y, w.p.z);
-      put(col, b, w.col[0] * I * 1.6, w.col[1] * I * 1.6, w.col[2] * I * 1.6);
-      size[b] = 0.9;
+      put(col, b, w.col[0] * I, w.col[1] * I, w.col[2] * I);
+      size[b] = 0.6;
       for (let k = 0; k < TRAIL; k++) {
         const s = w.trail[k], q = b + 1 + k;
         if (!s) { size[q] = 0; continue; }
         s.age += dt; s.y -= dt * 0.12;
         const life = 1 - k / TRAIL;
         put(pos, q, s.x, s.y, s.z);
-        const tw = I * life * (0.5 + 0.5 * Math.sin(time * 9 + k * 1.7 + w.ph));
+        const tw = I * life * (0.5 + 0.5 * Math.sin(time * 9 + k * 1.7 + w.ph)) * 0.9;
         put(col, q, w.col[0] * tw, w.col[1] * tw, w.col[2] * tw);
-        size[q] = 0.16;
+        size[q] = 0.13;
       }
     });
     g.attributes.position.needsUpdate = true; g.attributes.aCol.needsUpdate = true; g.attributes.aSize.needsUpdate = true;
@@ -5358,15 +5514,13 @@ function glowPoints(n) {
   return { points, pos, col, size, dirty };
 }
 
-// Warm lights for the night at home: fairy lights strung through the old oak, a campfire with log benches
-// between the tree and the lake, and a lantern at the end of the jetty. Each lights what is near it (they
-// take the light slots after the wisps'). By day the fire is out and the fairy lights cannot be seen.
-function buildCozy() {
-  const group = new THREE.Group();
-  const rnd = mulberry32(9090), R = (a, b) => a + (b - a) * rnd();
-  const srgb = (r, g, b) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
+// ---- pieces shared by the home campfire and the campsites out in the world
+const campSRGB = (r, g, b) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
+const CAMP_COLS = { stone: campSRGB(0.38, 0.37, 0.35), ash: campSRGB(0.1, 0.095, 0.09), bark: campSRGB(0.29, 0.21, 0.15), wood: campSRGB(0.6, 0.47, 0.32), char: campSRGB(0.09, 0.07, 0.06), iron: campSRGB(0.07, 0.065, 0.06), post: campSRGB(0.24, 0.18, 0.13) };
+// Collects pieces for one merged mesh: colour from each piece's own (untransformed) normals, then placed;
+// aEmber is the ember glow (by place), or 2 for lantern glass.
+function propKit() {
   const parts = [], mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), one = new V3(1, 1, 1);
-  // a piece: colour from its own (untransformed) normals, then placed; ember glow by height above the ground
   const add = (geo, colorOf, place, ember = null) => {
     let g = geo.index ? geo.toNonIndexed() : geo;
     g.deleteAttribute('uv');
@@ -5381,40 +5535,44 @@ function buildCozy() {
   };
   const at = (x, y, z, rx = 0, ry = 0, rz = 0) => mtx.clone().compose(new V3(x, y, z), q.setFromEuler(e.set(rx, ry, rz, 'YXZ')), one);
   const flat = (c) => () => c;
-
-  // ---- the campfire
-  const fy = heightAt(CAMP.x, CAMP.z);
-  const stone = srgb(0.38, 0.37, 0.35), ash = srgb(0.1, 0.095, 0.09), bark = srgb(0.29, 0.21, 0.15), wood = srgb(0.6, 0.47, 0.32), char = srgb(0.09, 0.07, 0.06);
+  return { parts, add, at, flat };
+}
+// a ring of stones round a bed of ash, and logs leant together over it
+function fireRing(K, cx, cz, fy, R) {
+  const { add, at, flat } = K, C = CAMP_COLS;
   for (let k = 0; k < 11; k++) {
-    const a = (k / 11) * TAU + R(-0.12, 0.12), r = R(0.75, 0.85), x = CAMP.x + Math.cos(a) * r, z = CAMP.z + Math.sin(a) * r;
+    const a = (k / 11) * TAU + R(-0.12, 0.12), r = R(0.75, 0.85), x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
     const g = new THREE.IcosahedronGeometry(1, 1);
     g.scale(R(0.17, 0.24), R(0.12, 0.17), R(0.15, 0.21));
-    const c = stone.clone().multiplyScalar(R(0.8, 1.15));
+    const c = C.stone.clone().multiplyScalar(R(0.8, 1.15));
     add(g, (nx, ny) => (ny > 0.5 ? c.clone().multiplyScalar(0.8) : c), at(x, heightAt(x, z) + 0.05, z, 0, R(0, TAU), 0),
-      (px, py, pz) => 0.25 * smooth(1.0, 0.6, Math.hypot(px - CAMP.x, pz - CAMP.z))); // the inner faces glow a little
+      (px, py, pz) => 0.25 * smooth(1.0, 0.6, Math.hypot(px - cx, pz - cz))); // the inner faces glow a little
   }
-  add(new THREE.CylinderGeometry(0.64, 0.7, 0.06, 18, 1), flat(ash), at(CAMP.x, fy + 0.0, CAMP.z), () => 0.55);
-  for (let k = 0; k < 5; k++) { // logs leant together
-    const a = (k / 5) * TAU + R(-0.25, 0.25), b = new V3(CAMP.x + Math.cos(a) * 0.46, fy + 0.04, CAMP.z + Math.sin(a) * 0.46);
-    const t = new V3(CAMP.x + R(-0.06, 0.06), fy + R(0.55, 0.68), CAMP.z + R(-0.06, 0.06)), d = t.clone().sub(b), L = d.length();
+  add(new THREE.CylinderGeometry(0.64, 0.7, 0.06, 18, 1), flat(C.ash), at(cx, fy + 0.0, cz), () => 0.55);
+  for (let k = 0; k < 5; k++) {
+    const a = (k / 5) * TAU + R(-0.25, 0.25), b = new V3(cx + Math.cos(a) * 0.46, fy + 0.04, cz + Math.sin(a) * 0.46);
+    const t = new V3(cx + R(-0.06, 0.06), fy + R(0.55, 0.68), cz + R(-0.06, 0.06)), d = t.clone().sub(b), L = d.length();
     const g = new THREE.CylinderGeometry(0.045, 0.065, L, 7, 3);
-    const qq = new THREE.Quaternion().setFromUnitVectors(new V3(0, 1, 0), d.normalize());
-    g.applyQuaternion(qq);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new V3(0, 1, 0), d.normalize()));
     g.translate((b.x + t.x) / 2, (b.y + t.y) / 2, (b.z + t.z) / 2);
-    add(g, flat(char), new THREE.Matrix4(), (px, py) => 1 - smooth(0.05, 0.42, py - fy));
+    add(g, flat(C.char), new THREE.Matrix4(), (px, py) => 1 - smooth(0.05, 0.42, py - fy));
   }
-  for (const [a, r, len] of CAMP.benches) { // log benches
-    const bx = CAMP.x + Math.cos(a) * r, bz = CAMP.z + Math.sin(a) * r;
+}
+// log benches, stumps and a pile of firewood round a fire at (cx, cz): angles from +x, distances from the fire
+function campSeats(K, cx, cz, L) {
+  const { add, at } = K, { wood, bark } = CAMP_COLS;
+  for (const [a, r, len] of L.benches) {
+    const bx = cx + Math.cos(a) * r, bz = cz + Math.sin(a) * r;
     const g = new THREE.CylinderGeometry(0.2, 0.22, len, 12, 1);
     g.rotateZ(Math.PI / 2);
     add(g, (nx) => (Math.abs(nx) > 0.9 ? wood : bark), at(bx, heightAt(bx, bz) + 0.16, bz, 0, -(a + Math.PI / 2), 0));
   }
-  { // a stump to sit on
-    const [a, r] = CAMP.stump, x = CAMP.x + Math.cos(a) * r, z = CAMP.z + Math.sin(a) * r;
+  for (const [a, r] of L.stumps) {
+    const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
     add(new THREE.CylinderGeometry(0.28, 0.34, 0.5, 12, 1), (nx, ny) => (ny > 0.9 ? wood : bark), at(x, heightAt(x, z) + 0.2, z));
   }
-  { // firewood
-    const [a, r] = CAMP.pile, x = CAMP.x + Math.cos(a) * r, z = CAMP.z + Math.sin(a) * r, y = heightAt(x, z), yaw = -(a + Math.PI / 2);
+  if (L.pile) {
+    const [a, r] = L.pile, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r, y = heightAt(x, z), yaw = -(a + Math.PI / 2);
     const tx = Math.cos(yaw), tz = -Math.sin(yaw);
     for (const [o, h] of [[-0.17, 0.08], [0, 0.08], [0.17, 0.08], [-0.085, 0.23], [0.085, 0.23]]) {
       const g = new THREE.CylinderGeometry(0.08, 0.08, 0.95, 8, 1);
@@ -5422,43 +5580,26 @@ function buildCozy() {
       add(g, (nx, ny, nz) => (Math.abs(nz) > 0.9 ? wood : bark), at(x + tx * o, y + h, z + tz * o, 0, yaw, 0));
     }
   }
-  // ---- the jetty lantern, hung from a post at the far end
-  const LX = JETTY.x1 - 0.22, LZ = JETTY.z + JETTY.hw - 0.12, JT = JETTY.top, iron = srgb(0.07, 0.065, 0.06), post = srgb(0.24, 0.18, 0.13);
-  const LAMP = new V3(LX + 0.46, JT + 1.38, LZ);
-  add(new THREE.BoxGeometry(0.08, 1.85, 0.08), flat(post), at(LX, JT + 0.9, LZ));
-  add(new THREE.BoxGeometry(0.58, 0.05, 0.05), flat(iron), at(LX + 0.26, JT + 1.78, LZ));
-  add(new THREE.BoxGeometry(0.015, 0.12, 0.015), flat(iron), at(LAMP.x, JT + 1.69, LZ));
-  add(new THREE.ConeGeometry(0.14, 0.12, 4, 1), flat(iron), at(LAMP.x, LAMP.y + 0.19, LZ, 0, Math.PI / 4, 0));
-  add(new THREE.BoxGeometry(0.17, 0.03, 0.17), flat(iron), at(LAMP.x, LAMP.y - 0.125, LZ));
-  add(new THREE.BoxGeometry(0.17, 0.025, 0.17), flat(iron), at(LAMP.x, LAMP.y + 0.12, LZ));
-  for (const [ox, oz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) add(new THREE.BoxGeometry(0.016, 0.24, 0.016), flat(iron), at(LAMP.x + ox * 0.075, LAMP.y, LZ + oz * 0.075));
-
-  const fireU = { value: 0 };
-  const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+}
+// the props' material: vertex colours, embers breathing in the ash and on the logs while the fire burns, lit lantern glass
+function campMat(fireU, lampU) {
+  return patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
     key: 'cozy', light: true,
-    uniforms: { uWrap: { value: 0.3 }, uTrans: { value: 0 }, uTransCol: { value: new THREE.Color(1, 1, 1) }, uFire: fireU },
+    uniforms: { uWrap: { value: 0.3 }, uTrans: { value: 0 }, uTransCol: { value: new THREE.Color(1, 1, 1) }, uFire: fireU, uLamp: lampU },
     vPars: 'attribute float aEmber; varying float vEmber;',
     vBegin: 'vEmber = aEmber;',
-    fPars: 'varying float vEmber; uniform float uFire;',
+    fPars: 'varying float vEmber; uniform float uFire; uniform float uLamp;',
     fColor: /* glsl */`
       diffuseColor.rgb *= vColor;
-      if (vEmber > 0.0 && uFire > 0.0) { // embers breathing in the ash and on the logs
+      if (vEmber > 1.5) totalEmissiveRadiance += vec3(1.0, 0.6, 0.26) * (0.25 + 2.3 * uLamp); // lantern glass
+      else if (vEmber > 0.0 && uFire > 0.0) {
         float n = vnoise(vWorldPos.xz * 9.0 + vec2(uTime * 0.6, -uTime * 0.45)) * 0.6 + vnoise(vWorldPos.xz * 23.0 + vWorldPos.y * 11.0 - uTime * 1.2) * 0.4;
         totalEmissiveRadiance += vec3(1.0, 0.3, 0.05) * vEmber * uFire * smoothstep(0.3, 0.75, n) * 3.2;
       }`,
   });
-  const props = new THREE.Mesh(mergeGeometries(parts), mat);
-  props.castShadow = props.receiveShadow = true;
-  group.add(props);
-
-  // lantern glass
-  const glassMat = patch(new THREE.MeshBasicMaterial({ color: 0x5a5040 }), { key: 'lampGlass' });
-  const glass = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.22, 0.13), glassMat);
-  glass.position.copy(LAMP);
-  group.add(glass);
-  const glassDay = new THREE.Color(0.32, 0.29, 0.22), glassLit = new THREE.Color(2.6, 1.6, 0.75);
-
-  // flames: three crossed sheets of rising, flickering fire
+}
+// flames: three crossed sheets of rising, flickering fire (one geometry and material, for any number of fires)
+function flameSet(fireU) {
   const fg = [];
   for (let k = 0; k < 3; k++) {
     const g = new THREE.PlaneGeometry(0.85, 1.2, 1, 8);
@@ -5467,15 +5608,15 @@ function buildCozy() {
     g.setAttribute('aSeed', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(k * 1.7 + 0.3), 1));
     fg.push(g);
   }
-  const flameMat = new THREE.ShaderMaterial({
+  const mat = new THREE.ShaderMaterial({
     uniforms: { uTime: U.uTime, uWind: U.uWind, uFire: fireU },
     vertexShader: /* glsl */`
       uniform float uTime; uniform float uWind; attribute float aSeed; varying vec2 vUv; varying float vSeed;
       void main() {
-        vUv = uv; vSeed = aSeed;
+        vUv = uv; vSeed = aSeed + modelMatrix[3].x * 0.37 + modelMatrix[3].z * 0.23;
         vec3 p = position; float h = uv.y * uv.y;
-        p.x += (sin(uTime * 2.7 + aSeed * 3.0) * 0.05 + uWind * 0.12) * h;
-        p.z += cos(uTime * 2.3 + aSeed * 5.0) * 0.05 * h;
+        p.x += (sin(uTime * 2.7 + vSeed * 3.0) * 0.05 + uWind * 0.12) * h;
+        p.z += cos(uTime * 2.3 + vSeed * 5.0) * 0.05 * h;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: /* glsl */`
@@ -5496,7 +5637,48 @@ function buildCozy() {
       }`,
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
   });
-  const flames = new THREE.Mesh(mergeGeometries(fg), flameMat);
+  return { geo: mergeGeometries(fg), mat };
+}
+
+// Warm lights for the night at home: fairy lights strung through the old oak, a campfire with log benches
+// between the tree and the lake, and a lantern at the end of the jetty. Each lights what is near it (they
+// take the light slots after the wisps'). By day the fire is out and the fairy lights cannot be seen.
+function buildCozy() {
+  const group = new THREE.Group();
+  const rnd = mulberry32(9090), R = (a, b) => a + (b - a) * rnd();
+  const K = propKit(), { add, at, flat } = K, srgb = campSRGB;
+
+  // ---- the campfire
+  const fy = heightAt(CAMP.x, CAMP.z);
+  fireRing(K, CAMP.x, CAMP.z, fy, R);
+  campSeats(K, CAMP.x, CAMP.z, { benches: CAMP.benches, stumps: [CAMP.stump], pile: CAMP.pile });
+  // ---- the jetty lantern, hung from a post at the far end
+  const LX = JETTY.x1 - 0.22, LZ = JETTY.z + JETTY.hw - 0.12, JT = JETTY.top, iron = srgb(0.07, 0.065, 0.06), post = srgb(0.24, 0.18, 0.13);
+  const LAMP = new V3(LX + 0.46, JT + 1.38, LZ);
+  add(new THREE.BoxGeometry(0.08, 1.85, 0.08), flat(post), at(LX, JT + 0.9, LZ));
+  add(new THREE.BoxGeometry(0.58, 0.05, 0.05), flat(iron), at(LX + 0.26, JT + 1.78, LZ));
+  add(new THREE.BoxGeometry(0.015, 0.12, 0.015), flat(iron), at(LAMP.x, JT + 1.69, LZ));
+  add(new THREE.ConeGeometry(0.14, 0.12, 4, 1), flat(iron), at(LAMP.x, LAMP.y + 0.19, LZ, 0, Math.PI / 4, 0));
+  add(new THREE.BoxGeometry(0.17, 0.03, 0.17), flat(iron), at(LAMP.x, LAMP.y - 0.125, LZ));
+  add(new THREE.BoxGeometry(0.17, 0.025, 0.17), flat(iron), at(LAMP.x, LAMP.y + 0.12, LZ));
+  for (const [ox, oz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) add(new THREE.BoxGeometry(0.016, 0.24, 0.016), flat(iron), at(LAMP.x + ox * 0.075, LAMP.y, LZ + oz * 0.075));
+
+  const fireU = { value: 0 };
+  const mat = campMat(fireU, { value: 0 });
+  const props = new THREE.Mesh(mergeGeometries(K.parts), mat);
+  props.castShadow = props.receiveShadow = true;
+  group.add(props);
+
+  // lantern glass
+  const glassMat = patch(new THREE.MeshBasicMaterial({ color: 0x5a5040 }), { key: 'lampGlass' });
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.22, 0.13), glassMat);
+  glass.position.copy(LAMP);
+  group.add(glass);
+  const glassDay = new THREE.Color(0.32, 0.29, 0.22), glassLit = new THREE.Color(2.6, 1.6, 0.75);
+
+  // flames
+  const FL = flameSet(fireU);
+  const flames = new THREE.Mesh(FL.geo, FL.mat);
   flames.position.set(CAMP.x, fy + 0.06, CAMP.z);
   flames.frustumCulled = false;
   group.add(flames);
@@ -5633,6 +5815,212 @@ function buildCozy() {
     return on;
   }
   return { group, update, fire: () => fireU.value, FIRE, LAMP, bulbs: () => NB };
+}
+
+// The campsites out in the world (campSite places them): each built when you come within reach, as one
+// merged mesh of its props. At dusk its fire is lit: flames, a warm glow that shows from far off, sparks
+// close by, and the light it throws (the nearest few take the last light slots). By day a thin curl of
+// smoke rises from the embers.
+function buildCamps() {
+  const group = new THREE.Group();
+  const fireU = { value: 0 }, lampU = { value: 0 };
+  const mat = campMat(fireU, lampU), FL = flameSet(fireU);
+  const RANGE = isMobile ? 1000 : 1600, live = new Map(), last = new V3(1e9, 0, 1e9);
+  let want = [], tick = 0;
+
+  // an A-frame tent, its door to the fire
+  function tent(K, S) {
+    const T = S.tent, ux = Math.cos(T.a), uz = Math.sin(T.a), cx = S.x + ux * T.r, cz = S.z + uz * T.r, L = T.L, W = T.W, H = T.H;
+    let gy = 0;
+    for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) gy += heightAt(cx + ux * a * L / 2 - uz * b * W / 2, cz + uz * a * L / 2 + ux * b * W / 2) / 4;
+    gy -= 0.06;
+    const canvas = campSRGB(...T.col), seam = canvas.clone().multiplyScalar(0.72), dark = canvas.clone().multiplyScalar(0.16);
+    const Rb = [-L / 2, H, 0], Rf = [L / 2, H, 0], Lb = [-L / 2 - 0.05, 0, -W / 2], Lf = [L / 2 + 0.05, 0, -W / 2], Bb = [-L / 2 - 0.05, 0, W / 2], Bf = [L / 2 + 0.05, 0, W / 2];
+    const tris = (list) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(list.flat(2)), 3)); g.computeVertexNormals(); return g; };
+    // local +x runs to the fire, so turn it by pi - a
+    const place = K.at(cx, gy, cz, 0, Math.PI - T.a, 0);
+    K.add(tris([[Rb, Rf, Lf], [Rb, Lf, Lb], [Rb, Bf, Rf], [Rb, Bb, Bf], [Rb, Lb, Bb], [Rf, Bf, Lf]]), (nx, ny) => (ny > 0.97 ? seam : canvas), place);
+    K.add(tris([[[L / 2 + 0.07, H * 0.8, 0], [L / 2 + 0.085, 0, W * 0.21], [L / 2 + 0.085, 0, -W * 0.21]]]), K.flat(dark), place); // the open door
+    for (const x of [L / 2 + 0.1, -L / 2 - 0.1]) K.add(new THREE.BoxGeometry(0.045, H + 0.14, 0.045), K.flat(CAMP_COLS.post), K.at(cx - ux * x, gy + (H + 0.14) / 2, cz - uz * x));
+    K.add(new THREE.BoxGeometry(L + 0.24, 0.035, 0.05), K.flat(seam), K.at(cx, gy + H + 0.01, cz, 0, Math.PI - T.a, 0)); // the ridge
+  }
+  // a pot hung from three sticks over the fire
+  function tripod(K, S, R) {
+    const a0 = R(0, TAU), top = new V3(S.x, S.y + 1.5, S.z);
+    for (let k = 0; k < 3; k++) {
+      const a = a0 + (k * TAU) / 3, b = new V3(S.x + Math.cos(a) * 0.95, S.y - 0.05, S.z + Math.sin(a) * 0.95), d = top.clone().sub(b), L = d.length() + 0.12;
+      const g = new THREE.CylinderGeometry(0.025, 0.035, L, 6, 1);
+      g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new V3(0, 1, 0), d.normalize()));
+      g.translate((b.x + top.x) / 2, (b.y + top.y) / 2 + 0.06, (b.z + top.z) / 2);
+      K.add(g, K.flat(CAMP_COLS.bark), new THREE.Matrix4());
+    }
+    K.add(new THREE.BoxGeometry(0.012, 0.5, 0.012), K.flat(CAMP_COLS.iron), K.at(S.x, S.y + 1.22, S.z));
+    K.add(new THREE.CylinderGeometry(0.16, 0.13, 0.22, 12, 1), K.flat(CAMP_COLS.iron), K.at(S.x, S.y + 0.86, S.z), (px, py) => 0.12 * smooth(0.9, 0.76, py - S.y));
+  }
+  // a lantern hung from a stake by the tent; returns where its glass is
+  function lantern(K, S) {
+    const [a, d] = S.lantern, x = S.x + Math.cos(a) * d, z = S.z + Math.sin(a) * d, y = heightAt(x, z);
+    const dx = Math.cos(a + 1.571) * 0.24, dz = Math.sin(a + 1.571) * 0.24, P = new V3(x + dx, y + 0.98, z + dz), C = CAMP_COLS;
+    K.add(new THREE.BoxGeometry(0.05, 1.3, 0.05), K.flat(C.post), K.at(x, y + 0.6, z));
+    K.add(new THREE.BoxGeometry(0.3, 0.035, 0.035), K.flat(C.iron), K.at(x + dx * 0.55, y + 1.22, z + dz * 0.55, 0, -(a + 1.571), 0));
+    K.add(new THREE.BoxGeometry(0.012, 0.1, 0.012), K.flat(C.iron), K.at(P.x, y + 1.15, P.z));
+    K.add(new THREE.ConeGeometry(0.11, 0.09, 4, 1), K.flat(C.iron), K.at(P.x, P.y + 0.15, P.z, 0, Math.PI / 4, 0));
+    K.add(new THREE.BoxGeometry(0.13, 0.025, 0.13), K.flat(C.iron), K.at(P.x, P.y - 0.1, P.z));
+    K.add(new THREE.BoxGeometry(0.1, 0.17, 0.1), K.flat(campSRGB(0.5, 0.42, 0.3)), K.at(P.x, P.y, P.z), () => 2);
+    return P;
+  }
+  function make(S) {
+    const K = propKit(), r = mulberry32(Math.floor(S.seed * 7919) + 1), R = (a, b) => a + (b - a) * r();
+    fireRing(K, S.x, S.z, S.y, R);
+    campSeats(K, S.x, S.z, S);
+    if (S.tent) tent(K, S);
+    if (S.tripod) tripod(K, S, R);
+    const lamp = S.lantern ? lantern(K, S) : null;
+    const geo = mergeGeometries(K.parts);
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    const flames = new THREE.Mesh(FL.geo, FL.mat);
+    flames.position.set(S.x, S.y + 0.06, S.z);
+    flames.frustumCulled = false;
+    flames.visible = false;
+    group.add(mesh, flames);
+    return { S, mesh, flames, lamp, d: 0 };
+  }
+
+  // glows (each fire's, and its lantern's), sparks from the nearest fire, and smoke by day
+  const MAXH = 96, halos = glowPoints(MAXH), NS = 40, sparks = glowPoints(NS);
+  const sp = Array.from({ length: NS }, () => ({ x: 0, y: -1e5, z: 0, vx: 0, vy: 0, vz: 0, age: 1, life: 1 }));
+  group.add(halos.points, sparks.points);
+  const NSC = 4, NP = 14, smokeN = NSC * NP;
+  const sPos = new Float32Array(smokeN * 3), sSize = new Float32Array(smokeN), sA = new Float32Array(smokeN);
+  const sg = new THREE.BufferGeometry();
+  sg.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+  sg.setAttribute('aSize', new THREE.BufferAttribute(sSize, 1));
+  sg.setAttribute('aA', new THREE.BufferAttribute(sA, 1));
+  const smokeMat = new THREE.ShaderMaterial({
+    uniforms: { ...U, uScale: { value: innerHeight * pixelRatio } },
+    vertexShader: /* glsl */`
+      uniform float uScale; attribute float aSize; attribute float aA; varying float vA; varying vec3 vWP;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        vA = aA; vWP = (modelMatrix * vec4(position, 1.0)).xyz;
+        gl_PointSize = aSize > 0.0 ? clamp(uScale * aSize / -mv.z, 1.0, 140.0) : 0.0;
+      }`,
+    fragmentShader: GLSL_COMMON + GLSL_ATMO + /* glsl */`
+      varying float vA; varying vec3 vWP;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float a = (1.0 - smoothstep(0.15, 0.5, length(c))) * vA * (0.7 + 0.3 * vnoise(c * 6.0 + vWP.xy * 0.7));
+        if (a < 0.002) discard;
+        vec3 rd = normalize(vWP - cameraPosition);
+        vec3 col = fogColor(normalize(vec3(rd.x, 0.25, rd.z))) * 0.8 + uSunCol * 0.1 * smoothstep(-0.05, 0.2, uSunDir.y);
+        gl_FragColor = vec4(applyAtmo(col, vWP), a);
+      }`,
+    transparent: true, depthWrite: false,
+  });
+  GLOW_SCALES.push(smokeMat.uniforms.uScale);
+  const smoke = new THREE.Points(sg, smokeMat);
+  smoke.frustumCulled = false;
+  group.add(smoke);
+
+  const slot = (k) => [U.uWispP.value[NW_WISP + NF_WARM + k], U.uWispC.value[NW_WISP + NF_WARM + k]];
+  const flick = (t, ph) => 0.8 + 0.1 * Math.sin(t * 11.3 + ph) + 0.06 * Math.sin(t * 17.9 + 1.3 + ph * 2) + 0.05 * Math.sin(t * 29.1 + 0.4 + ph * 3);
+  const order = [];
+  let spawn = 0, haloN = 0, smokeOn = false, sparksOn = false;
+  function update(dt, t, cam, budget = 1) {
+    // forest tiles (which hold the sites) keep arriving as you go, so look again now and then
+    if (++tick > 45 || budget > 1 || Math.hypot(cam.x - last.x, cam.z - last.z) > 25) {
+      last.copy(cam); tick = 0;
+      want = [];
+      const span = Math.ceil(RANGE / FT);
+      for (let i = Math.floor(cam.x / FT) - span; i <= Math.floor(cam.x / FT) + span; i++)
+        for (let j = Math.floor(cam.z / FT) - span; j <= Math.floor(cam.z / FT) + span; j++) {
+          const tl = forestTiles.get(ftKey(i, j));
+          if (tl && tl.camp && Math.hypot(tl.camp.x - cam.x, tl.camp.z - cam.z) < RANGE) want.push(tl.camp);
+        }
+      for (const [S, E] of live) if (!want.includes(S)) { group.remove(E.mesh, E.flames); E.mesh.geometry.dispose(); live.delete(S); }
+    }
+    let made = 0;
+    for (const S of want) if (!live.has(S) && made++ < budget) live.set(S, make(S));
+
+    const on = smooth(0.22, 0.6, TOD.night), fire = on * (1 - 0.75 * smooth(0.3, 0.8, WX.rain));
+    fireU.value = fire; lampU.value = on;
+    order.length = 0;
+    for (const E of live.values()) {
+      E.d = Math.hypot(E.S.x - cam.x, E.S.z - cam.z);
+      E.mesh.castShadow = E.d < 150;
+      E.flames.visible = fire > 0.01 && E.d < 600;
+      E.flames.scale.setScalar(0.6 + 0.4 * fire);
+      order.push(E);
+    }
+    order.sort((a, b) => a.d - b.d);
+    let lit = 0;
+    for (let k = 0; k < NC_CAMP; k++) {
+      const [P, C] = slot(k), E = order[k];
+      if (E && fire > 0.01 && E.d < 400) { P.set(E.S.x, E.S.y + 0.75, E.S.z, 3.4 * fire * flick(t, E.S.seed)); C.set(1.0, 0.5, 0.2, 0.16); lit = on; }
+      else P.w = 0;
+    }
+    // the glows: small up close (the flames are there), larger far off, so a fire shows as a warm point across the land
+    let h = 0;
+    if (on > 0.001) for (const E of order) {
+      if (h > MAXH - 2) break;
+      const S = E.S, k = fire * flick(t, S.seed) * (E.d < 40 ? lerp(0.45, 0.9, E.d / 40) : 0.9), z = smooth(0, 1, E.d / 40);
+      halos.pos.set([S.x, S.y + 0.5 + 0.3 * z, S.z], h * 3); halos.col.set([k, k * 0.46, k * 0.15], h * 3); halos.size[h++] = clamp(E.d * 0.0125, 0.55, 8);
+      if (E.lamp) { const L = 0.8 * on; halos.pos.set([E.lamp.x, E.lamp.y, E.lamp.z], h * 3); halos.col.set([L, L * 0.62, L * 0.3], h * 3); halos.size[h++] = clamp(E.d * 0.003, 0.4, 2.2); }
+    }
+    if (h || haloN) { for (let k = h; k < haloN; k++) halos.size[k] = 0; halos.dirty(); haloN = h; }
+    halos.points.visible = h > 0;
+    // sparks from the nearest fire
+    const N0 = order[0];
+    if ((N0 && fire > 0.01 && N0.d < 90) || sparksOn) {
+      sparksOn = false;
+      spawn += N0 && fire > 0.01 && N0.d < 90 ? dt * 14 * fire : 0;
+      const wx = U.uWind.value * 0.5, rr = Math.random;
+      for (let i = 0; i < NS; i++) {
+        const s = sp[i];
+        if (s.age >= s.life) {
+          if (spawn < 1) { sparks.size[i] = 0; continue; }
+          spawn -= 1;
+          s.x = N0.S.x + (rr() - 0.5) * 0.36; s.y = N0.S.y + 0.35; s.z = N0.S.z + (rr() - 0.5) * 0.36;
+          s.vx = (rr() - 0.5) * 0.5; s.vy = 1.1 + rr() * 1.3; s.vz = (rr() - 0.5) * 0.5; s.age = 0; s.life = 0.8 + rr() * 1.6;
+        }
+        sparksOn = true;
+        s.age += dt; s.vy *= 1 - dt * 0.6; s.vx += (wx + Math.sin(t * 3 + i) * 0.4) * dt; s.vz += Math.cos(t * 2.6 + i * 1.7) * 0.4 * dt;
+        s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
+        const k = Math.max(0, 1 - s.age / s.life), b = k * k * (0.6 + 0.4 * Math.sin(t * 20 + i)) * 2.2;
+        sparks.pos.set([s.x, s.y, s.z], i * 3); sparks.col.set([b, b * 0.5, b * 0.14], i * 3); sparks.size[i] = 0.07;
+      }
+      sparks.dirty();
+    }
+    sparks.points.visible = sparksOn;
+    // smoke from the nearest few by day: puffs rise, widen, lean with the wind and thin out
+    const day = 1 - smooth(0.05, 0.4, TOD.night);
+    if (day > 0.001 || smokeOn) {
+      smokeOn = false;
+      const w = U.uWind.value;
+      for (let k = 0; k < NSC; k++) {
+        const E = order[k];
+        for (let q = 0; q < NP; q++) {
+          const i = k * NP + q;
+          if (!E || E.d > 900 || day <= 0.001) { sSize[i] = 0; continue; }
+          const S = E.S, ph = (t * 0.045 + q / NP + S.seed) % 1, wob = Math.sin(t * 0.3 + q * 1.7 + S.seed) * 0.9 * ph;
+          sPos[i * 3] = S.x + (0.6 + 3.5 * w) * ph * ph * 7 + wob; sPos[i * 3 + 1] = S.y + 0.35 + ph * 10; sPos[i * 3 + 2] = S.z + Math.cos(t * 0.27 + q * 2.1 + S.seed) * 0.9 * ph;
+          sSize[i] = 0.5 + ph * 3.4;
+          sA[i] = 0.32 * smooth(0, 0.12, ph) * (1 - ph) ** 1.4 * day * (1 - 0.6 * WX.rain);
+          smokeOn = true;
+        }
+      }
+      sg.attributes.position.needsUpdate = sg.attributes.aSize.needsUpdate = sg.attributes.aA.needsUpdate = true;
+    }
+    smoke.visible = smokeOn;
+    return lit;
+  }
+  // the campsites within reach of a point (the wisps like them too), and the nearest fire (for the sound)
+  const near = (x, z, r) => want.filter((S) => Math.hypot(S.x - x, S.z - z) < r);
+  const nearest = () => (order[0] ? { p: new V3(order[0].S.x, order[0].S.y + 0.6, order[0].S.z), fire: fireU.value } : null);
+  return { group, update, near, nearest, count: () => live.size, sites: () => [...live.keys()] };
 }
 
 /* ------------------------------------------------------------------ */
@@ -5877,7 +6265,10 @@ function buildSound() {
     setG(B.river, 0.45 * E.river);
     B.riverPan.pan.setTargetAtTime(at(E.riverX, E.groundY, E.riverZ, 1e9).pan * 0.6, now, 0.3);
     // the campfire's roar and crackle
-    const fire = cozy ? cozy.fire() : 0, pf = cozy ? at(cozy.FIRE.x, cozy.FIRE.y, cozy.FIRE.z, 5) : { g: 0, pan: 0 };
+    let fire = cozy ? cozy.fire() : 0, fp = cozy ? cozy.FIRE : null;
+    const cf = camps ? camps.nearest() : null, cam = camera.position;
+    if (cf && cf.fire > 0 && (!fp || !fire || cf.p.distanceToSquared(cam) < fp.distanceToSquared(cam))) { fire = cf.fire; fp = cf.p; }
+    const pf = fp ? at(fp.x, fp.y, fp.z, 5) : { g: 0, pan: 0 };
     setG(B.fire, 0.36 * fire * pf.g, 0.15);
     B.firePan.pan.setTargetAtTime(pf.pan, now, 0.1);
     if (fire * pf.g > 0.004 && (nCrack -= dt) <= 0) { nCrack = R(0.03, 0.3); crackle(pf, 0.8 * fire * pf.g); if (Math.random() < 0.15) crackle(pf, 1.1 * fire * pf.g); }
@@ -6218,7 +6609,7 @@ const GradeShader = {
 /* ------------------------------------------------------------------ */
 /*  Build everything                                                   */
 /* ------------------------------------------------------------------ */
-let swing, birds, skyBirds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes, runWater, ruins, wisps, cozy, sound, rain;
+let swing, birds, skyBirds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes, runWater, ruins, camps, wisps, cozy, sound, rain;
 
 async function init() {
   await step('Painting the sky…');
@@ -6286,6 +6677,8 @@ async function init() {
   scene.add(fireflies);
   ruins = buildRuins();
   scene.add(ruins.group);
+  camps = buildCamps();
+  scene.add(camps.group);
   wisps = buildWisps();
   scene.add(wisps.points);
   cozy = buildCozy();
@@ -6330,7 +6723,7 @@ async function init() {
   }
   if (start === 'walk') enterWalk();
   settleWorld();
-  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, runWater, ruins, ruinSite, wisps, cozy, CAMP, sound, controls, settleWorld, WX, U, rain, skyBirds, forestTile, lakeAt, lakeEdge, cellLake, lakesNear, coverAt, bloomKind, BLOOMS, fieldEdge, alpineMask, heroShade, runningWater, streamAt, valleyF, snowLine, baseHeight0, RIV, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
+  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, runWater, ruins, ruinSite, camps, campSite, homeLandmarks, wisps, cozy, CAMP, sound, controls, settleWorld, WX, U, rain, skyBirds, forestTile, lakeAt, lakeEdge, cellLake, lakesNear, coverAt, bloomKind, BLOOMS, fieldEdge, alpineMask, heroShade, runningWater, streamAt, valleyF, snowLine, baseHeight0, RIV, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
 
   renderer.compile(scene, camera);
   composer.render(0.016);
@@ -6954,6 +7347,7 @@ function settleWorld() {
   worldLakes.update(camera.position, true);
   runWater.update(camera.position, Infinity);
   ruins.update(camera.position, 50);
+  camps.update(0, U.uTime.value, camera.position, 50);
   updateHomeVisibility();
 }
 
@@ -7031,7 +7425,7 @@ function frame() {
   skyBirds.update(dt, player.mode === 'orbit' ? camera.position : player.pos, h);
   fireflies.visible = dryish;
   const wispOn = wisps.update(dt, player.mode === 'orbit' ? camera.position : player.pos, TOD.night * (1 - 0.6 * WX.rain));
-  U.uWispOn.value = Math.max(wispOn || 0, cozy.update(dt, t, camera.position));
+  U.uWispOn.value = Math.max(wispOn || 0, cozy.update(dt, t, camera.position), camps.update(dt, t, camera.position));
   sound.update(dt, t);
   bats.update(dt, dryish && TOD.night > 0.25 && ((h > 19.9 && h < 23.2) || (h > 3.6 && h < 5.7)));
   butterflies.update(t, h > 8.2 && h < 19.4 && WX.rain < 0.12 && WX.clouds < 0.8);
