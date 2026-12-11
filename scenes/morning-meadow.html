@@ -100,8 +100,48 @@ body {
 .dock button:focus-visible, .dock input:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
 .dock .push { background: var(--ember); color: var(--ember-ink); font-weight: 600; padding-inline: 14px; }
 .dock .push:hover { background: var(--ember); filter: brightness(1.08); }
-.wind, .clock { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 4px; font-size: 0.74rem; color: var(--ink-soft); }
-.wind input { width: 92px; accent-color: var(--ember); }
+.clock { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 4px; font-size: 0.74rem; color: var(--ink-soft); }
+.dock .wx-btn { display: flex; align-items: center; gap: 6px; }
+.dock .wx-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.dock .wx-btn[aria-expanded="true"] { background: var(--glass-hi); box-shadow: inset 0 0 0 1px var(--edge); }
+/* Weather panel: floats just above the dock */
+.wx {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px) + var(--dock-h, 50px));
+  transform: translateX(-50%);
+  width: min(35rem, calc(100vw - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  box-sizing: border-box;
+  display: grid;
+  gap: 12px;
+  padding: 10px 14px 14px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.3);
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+}
+.wx[hidden] { display: none; }
+.wx-presets { display: flex; flex-wrap: wrap; gap: 2px; margin: 0 -6px; }
+.wx-presets button {
+  flex: 1 1 auto;
+  font: 500 0.78rem/1 var(--f-ui);
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  padding: 9px 10px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+.wx-presets button:hover { background: var(--glass-hi); }
+.wx-presets button[aria-pressed="true"] { background: var(--glass-hi); box-shadow: inset 0 0 0 1px var(--edge); }
+.wx button:focus-visible, .wx input:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+.wx-sliders { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 18px; }
+.wx-s { display: grid; gap: 4px; font-size: 0.74rem; color: var(--ink-soft); }
+.wx-s span { display: flex; justify-content: space-between; gap: 6px; }
+.wx-s output { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 500; }
+.wx-s input { width: 100%; margin: 0; accent-color: var(--ember); }
 .clock input { width: 150px; accent-color: var(--ember); }
 .clock output { display: inline-block; min-width: 2.9em; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 500; }
 .dock .play { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--edge); }
@@ -145,14 +185,15 @@ body.locked .walk-help { opacity: 0; }
 #loading h2 { margin: 0; font: italic 400 2.2rem/1 var(--f-display); }
 #loading p { margin: 10px 0 0; font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); }
 #loading .err { text-transform: none; letter-spacing: 0; max-width: 28rem; line-height: 1.5; }
+@media (max-width: 1040px) { .dock .wx-btn .lbl { display: none; } .dock .wx-btn { padding-inline: 10px; } }
 @media (max-width: 720px) {
   .hint { display: none; }
   .dock { gap: 4px 6px; }
   .dock button { padding: 9px 9px; font-size: 0.76rem; }
-  .wind input { width: 72px; }
   .clock input { width: 112px; }
   .clock .lbl { display: none; }
-  body.walking .views, body.walking .wind { display: none; }
+  .wx-sliders { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body.walking .views { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   #loading { transition: none; }
@@ -175,7 +216,7 @@ body.locked .walk-help { opacity: 0; }
 </header>
 <p class="hint">Drag to look around · scroll or pinch to zoom · tap the swing to push it<br>Press W, or Walk, to explore on foot</p>
 
-<nav class="dock" aria-label="Scene controls">
+<nav id="dock" class="dock" aria-label="Scene controls">
   <div class="views" role="group" aria-label="Viewpoint">
     <button id="v-meadow" type="button" aria-pressed="true">Meadow</button>
     <button id="v-swing" type="button" aria-pressed="false">Swing</button>
@@ -190,8 +231,24 @@ body.locked .walk-help { opacity: 0; }
     <label for="time"><span class="lbl">Time</span> <output id="timeOut" for="time">06:37</output></label>
     <input id="time" type="range" min="0" max="23.99" step="0.01" value="6.62">
   </div>
-  <label class="wind" for="wind">Wind <input id="wind" type="range" min="0" max="100" value="45"></label>
+  <button id="wxBtn" class="wx-btn" type="button" aria-expanded="false" aria-controls="wxPanel" aria-label="Weather"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 15.5h8.2a3.3 3.3 0 0 0 .4-6.6A4.6 4.6 0 0 0 5.7 8.4 3.6 3.6 0 0 0 6 15.5z"/></svg><span class="lbl">Weather</span></button>
 </nav>
+<section id="wxPanel" class="wx" aria-label="Weather" hidden>
+  <div class="wx-presets" role="group" aria-label="Weather presets">
+    <button type="button" data-wx="clear" aria-pressed="true">Clear</button>
+    <button type="button" data-wx="fair" aria-pressed="false">Fair</button>
+    <button type="button" data-wx="cloudy" aria-pressed="false">Cloudy</button>
+    <button type="button" data-wx="misty" aria-pressed="false">Misty</button>
+    <button type="button" data-wx="rain" aria-pressed="false">Rain</button>
+    <button type="button" data-wx="storm" aria-pressed="false">Storm</button>
+  </div>
+  <div class="wx-sliders">
+    <label class="wx-s" for="clouds"><span>Clouds <output id="cloudsOut" for="clouds">0</output></span><input id="clouds" type="range" min="0" max="100" value="0"></label>
+    <label class="wx-s" for="rain"><span>Rain <output id="rainOut" for="rain">0</output></span><input id="rain" type="range" min="0" max="100" value="0"></label>
+    <label class="wx-s" for="fog"><span>Fog <output id="fogOut" for="fog">50</output></span><input id="fog" type="range" min="0" max="100" value="50"></label>
+    <label class="wx-s" for="wind"><span>Wind <output id="windOut" for="wind">45</output></span><input id="wind" type="range" min="0" max="100" value="45"></label>
+  </div>
+</section>
 
 <div id="walkUI" class="walk-ui" hidden>
   <div class="reticle" aria-hidden="true"></div>
@@ -522,6 +579,13 @@ const U = {
   uFrostAxis: { value: new THREE.Vector2(-sunDir.x, -sunDir.z).normalize() },
   uWaterLevel: { value: WL },
   uPush: { value: Array.from({ length: 4 }, () => new THREE.Vector4(0, -999, 0, 0)) },
+  // weather
+  uCloud: { value: 0 },                          // cloud cover, 0 clear to 1 overcast
+  uCloudOff: { value: new THREE.Vector2(0, 0) }, // the clouds drift with the wind
+  uStorm: { value: 0 },                          // darker, heavier clouds
+  uRain: { value: 0 },
+  uWet: { value: 0 },                            // the ground darkens as it gets wet
+  uFlash: { value: 0 },                          // lightning
 };
 
 /* ------------------------------------------------------------------ */
@@ -586,7 +650,12 @@ const fmtHour = (h) => { const m = Math.floor(((h % 24) + 24) % 24 * 60 + 1e-6);
 
 let sunLight, hemiLight;
 const SUN_TARGET = new V3(-1.5, TREE_BASE + 6, 0);
-const TOD = { hour: DEFAULT_HOUR, sunEl: 0, night: 0, day: 1, rays: 1, lightI: 0 };
+const TOD = { hour: DEFAULT_HOUR, sunEl: 0, night: 0, day: 1, rays: 1, lightI: 0, hemiI: 1 };
+// Weather, as set by the panel (target) and as it is right now (it drifts towards the target).
+// fog is 0..1 with 0.5 as the scene was made; the others are 0..1 amounts.
+const WX = { clouds: 0, rain: 0, fog: 0.5, wind: 0.45, target: { clouds: 0, rain: 0, fog: 0.5, wind: 0.45 }, flash: 0, flashT: -1, nextFlash: 4 };
+const fogMul = (v) => (v < 0.5 ? Math.pow(v / 0.5, 1.6) : 1 + Math.pow((v - 0.5) / 0.5, 1.3) * 4);
+const _grey = new THREE.Color();
 function applyTime(h) {
   h = ((h % 24) + 24) % 24;
   TOD.hour = h;
@@ -618,18 +687,36 @@ function applyTime(h) {
   U.uLightDir.value.copy(dir);
   TOD.lightI = L(A.li, B.li) * f;
   TOD.rays = L(A.rays, B.rays) * smooth(-0.01, 0.03, sunEl);
+  // weather: grey, darker skies under cloud, a veiled sun, thicker mist in the rain
+  const oc = smooth(0.4, 1.0, WX.clouds), rn = WX.rain, fk = fogMul(WX.fog);
+  U.uCloud.value = WX.clouds;
+  U.uRain.value = rn;
+  U.uStorm.value = smooth(0.3, 1.0, rn) * oc;
+  U.uFogDensity.value *= fk * (1 + 1.4 * rn);
+  U.uHaze.value *= (0.3 + 0.7 * Math.min(fk, 1) + 0.5 * Math.max(fk - 1, 0)) * (1 + 3 * rn);
+  if (oc > 0) {
+    const dark = lerp(1, 0.62, U.uStorm.value);
+    for (const c of U.uSkyC.value) { const g = (0.3 * c.r + 0.59 * c.g + 0.11 * c.b) * dark; c.lerp(_grey.setRGB(g, g * 1.02, g * 1.07), oc * 0.85); }
+    U.uSkyGain.value *= lerp(1, 0.85, oc);
+    U.uFogGain.value *= lerp(1, 0.88, oc);
+    U.uSunCol.value.multiplyScalar(lerp(1, 0.15, oc));
+    U.uMoonCol.value.multiplyScalar(1 - 0.8 * oc);
+    U.uStars.value *= 1 - oc;
+  }
+  TOD.rays *= (1 - oc) * (1 - 0.5 * smooth(0.15, 0.5, WX.clouds));
   if (sunLight) {
     L3(A.light, B.light, sunLight.color);
-    sunLight.intensity = TOD.lightI;
+    sunLight.intensity = TOD.lightI * lerp(1, 0.08, oc * oc) * (1 - 0.85 * smooth(0, 0.4, rn));
     placeSun();
     L3(A.hs, B.hs, hemiLight.color);
     L3(A.hg, B.hg, hemiLight.groundColor);
-    hemiLight.intensity = L(A.hi, B.hi);
-    WU.uLightCol.value.copy(sunLight.color).multiplyScalar(TOD.lightI);
+    if (oc > 0) { const c = hemiLight.color, g = 0.3 * c.r + 0.59 * c.g + 0.11 * c.b; c.lerp(_grey.setRGB(g, g, g * 1.05), oc * 0.6); }
+    hemiLight.intensity = TOD.hemiI = L(A.hi, B.hi) * lerp(1, 0.9, oc);
+    WU.uLightCol.value.copy(sunLight.color).multiplyScalar(sunLight.intensity);
     WU.uWaterLight.value.copy(hemiLight.color).multiplyScalar(hemiLight.intensity * 0.9)
-      .add(new THREE.Color().copy(sunLight.color).multiplyScalar(TOD.lightI * Math.max(dir.y, 0) * 0.35));
+      .add(new THREE.Color().copy(sunLight.color).multiplyScalar(sunLight.intensity * Math.max(dir.y, 0) * 0.35));
   }
-  if (grade) grade.uniforms.uExposure.value = L(A.exp, B.exp);
+  if (grade) grade.uniforms.uExposure.value = L(A.exp, B.exp) * lerp(1, 1.15, oc);
 }
 
 /* ------------------------------------------------------------------ */
@@ -658,6 +745,12 @@ uniform float uFrost;
 uniform vec2 uFrostAxis;
 uniform float uWaterLevel;
 uniform vec4 uPush[4];
+uniform float uCloud;
+uniform vec2 uCloudOff;
+uniform float uStorm;
+uniform float uRain;
+uniform float uWet;
+uniform float uFlash;
 
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float hash13(vec3 p3) { p3 = fract(p3 * 0.1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
@@ -738,16 +831,51 @@ vec3 nightSky(vec3 d) {
   c += uMoonCol * (0.35 * pow(max(mm, 0.0), 90.0) + 0.05 * pow(max(mm, 0.0), 8.0));
   return c;
 }
+vec3 fogColor(vec3 rd) {
+  vec3 d = normalize(vec3(rd.x, 0.02 + max(rd.y, 0.0) * 0.4, rd.z));
+  return (skyGradient(d) * uFogGain + sunGlow(rd, 0.75)) * (1.0 - 0.42 * uStorm); // under storm clouds the murk is dark too
+}
+// Clouds: a layer 1.8 km up, fixed in the world and drifting with the wind. The sky draws it, and the
+// land under it is shaded where it covers the sun (cloudShade).
+const float CLOUD_H = 1800.0;
+float cloudCover(vec2 w, bool fine) {
+  vec2 p = w * (0.55 / CLOUD_H) + uCloudOff;
+  float n = fine ? fbm5(p) * 0.78 + fbm3(p * 3.7 + 5.2) * 0.22 : fbm3(p);
+  float th = mix(0.74, 0.36, uCloud);
+  float d = smoothstep(th, th + 0.12 + 0.16 * uCloud, n);
+  return max(d, smoothstep(0.78, 1.0, uCloud) * (0.8 + 0.2 * n));
+}
+vec4 skyClouds(vec3 d) {
+  if (uCloud < 0.004 || d.y <= 0.0) return vec4(0.0);
+  vec2 w = cameraPosition.xz + d.xz * (CLOUD_H / (d.y + 0.035));
+  float dens = cloudCover(w, true) * smoothstep(0.0, 0.09, d.y);
+  if (dens < 0.002) return vec4(0.0);
+  // thinner towards the sun means brighter
+  vec2 toSun = normalize(uSunDir.xz + vec2(1e-5, 0.0));
+  float lit = clamp(1.0 - 1.5 * max(cloudCover(w + toSun * 240.0, false) - 0.3 * dens, 0.0), 0.15, 1.0);
+  float mu = max(dot(d, uSunDir), 0.0);
+  vec3 amb = skyGradient(normalize(vec3(d.x, 0.5, d.z))) * uSkyGain;
+  vec3 col = amb * mix(0.95, 0.45, uStorm) * (0.7 + 0.3 * lit);
+  col += uSunCol * lit * (1.0 + 3.0 * pow(mu, 8.0)) * (1.0 - 0.6 * uStorm) * smoothstep(-0.05, 0.08, uSunDir.y);
+  col += uMoonCol * 0.05 * lit;
+  col += vec3(0.75, 0.8, 1.0) * uFlash * (0.6 + 1.4 * dens) * 2.5;
+  // far off, low in the sky, clouds sink into the same haze as the hills under them
+  float far = CLOUD_H / (d.y + 0.035);
+  col = mix(col, fogColor(d), max(1.0 - exp(-far * 2.4e-5 * (1.0 + uRain)), 1.0 - smoothstep(0.015, 0.14, d.y)));
+  return vec4(col, dens);
+}
+float cloudShade(vec3 wp) {
+  if (uCloud < 0.004) return 1.0;
+  vec2 w = wp.xz + uLightDir.xz * ((CLOUD_H - wp.y) / max(uLightDir.y, 0.12));
+  return 1.0 - 0.82 * cloudCover(w, false);
+}
 vec3 skyColor(vec3 d) {
   vec3 c = skyGradient(d) * uSkyGain + sunGlow(d, 1.0);
   float mu = dot(d, uSunDir);
   c += uSunCol * smoothstep(0.99996, 0.999982, mu) * 70.0;
   c += nightSky(d);
-  return c;
-}
-vec3 fogColor(vec3 rd) {
-  vec3 d = normalize(vec3(rd.x, 0.02 + max(rd.y, 0.0) * 0.4, rd.z));
-  return skyGradient(d) * uFogGain + sunGlow(rd, 0.75);
+  vec4 cl = skyClouds(d);
+  return mix(c, cl.rgb, cl.a);
 }
 vec3 applyAtmo(vec3 col, vec3 wp) {
   vec3 ro = cameraPosition;
@@ -755,7 +883,8 @@ vec3 applyAtmo(vec3 col, vec3 wp) {
   float dist = length(v);
   vec3 rd = v / max(dist, 1e-4);
   float b = uFogFalloff;
-  float k = b * rd.y;
+  // mist pools in valleys, but count anything far below its base as only 12 m under it (else deep valleys fill solid)
+  float k = b * (max(wp.y, uFogBase - 12.0) - ro.y) / max(dist, 1e-4);
   float integ = abs(k) > 1e-5 ? (1.0 - exp(-k * dist)) / k : dist;
   float base = uFogDensity * exp(-b * max(ro.y - uFogBase, -12.0)); // down in a valley the mist is thick, but not a wall
   base *= mix(0.2, 1.0, smoothstep(45.0, 210.0, length(wp.xz - uClearXZ)));
@@ -779,10 +908,11 @@ struct LambertMaterial { vec3 diffuseColor; float specularStrength; };
 void RE_Direct_Lambert( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in LambertMaterial material, inout ReflectedLight reflectedLight ) {
   float ndl = dot( geometryNormal, directLight.direction );
   float diff = saturate( ( ndl + uWrap ) / ( 1.0 + uWrap ) );
-  reflectedLight.directDiffuse += diff * directLight.color * BRDF_Lambert( material.diffuseColor );
+  vec3 lc = directLight.color * cloudShade( vWorldPos );
+  reflectedLight.directDiffuse += diff * lc * BRDF_Lambert( material.diffuseColor );
   float back = saturate( dot( -geometryViewDir, directLight.direction ) );
   float tr = pow( back, 3.0 ) * 0.55 + pow( back, 18.0 ) * 1.6;
-  reflectedLight.directDiffuse += directLight.color * material.diffuseColor * uTransCol * ( tr * uTrans * TRANS_MASK );
+  reflectedLight.directDiffuse += lc * material.diffuseColor * uTransCol * ( tr * uTrans * TRANS_MASK );
 }
 void RE_IndirectDiffuse_Lambert( const in vec3 irradiance, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in LambertMaterial material, inout ReflectedLight reflectedLight ) {
   reflectedLight.indirectDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );
@@ -1038,6 +1168,7 @@ function groundMaterial() {
       c *= 0.8 + 0.45 * streak * smoothstep(15.0, 60.0, camD);
       c *= 1.0 + 0.7 * smoothstep(35.0, 110.0, camD) * (1.0 - smoothstep(250.0, 600.0, camD));
       c *= 0.82 + 0.36 * n3;
+      c *= mix(1.0, 0.58, uWet); // rain soaks in
       // frost in the long shadow the tree casts at sunrise; it melts by mid-morning
       vec2 ax = uFrostAxis;
       float along = dot(wp.xz, ax);
@@ -1532,6 +1663,7 @@ const grassMaterial = () => patch(new THREE.MeshLambertMaterial({ side: THREE.Do
     if (vPetal > 0.5) base = vPetal < 1.5 ? vec3(0.07, 0.13, 0.03) : vPetal < 2.5 ? vCol : vec3(0.8, 0.52, 0.04);
     vec3 gc = base * (vPetal > 1.5 ? 1.0 : mix(0.28, 1.0, smoothstep(0.0, 0.75, vT)));
     gc = mix(gc, vec3(0.46, 0.53, 0.58), vFrost * smoothstep(0.35, 1.0, vT) * 0.75);
+    gc *= mix(1.0, 0.8, uWet);
     diffuseColor.rgb = gc;`,
   fNormal: /* glsl */`
     float faceDirection = 1.0;
@@ -2077,10 +2209,27 @@ const forestTiles = new Map();
 const ftKey = (i, j) => (i + 40000) * 80000 + (j + 40000);
 const woodsMask = (x, z) => smooth(0.1, 0.2, fbm(nW5, x * 0.0024 + 11.3, z * 0.0024 - 5.1, 3) + 0.12 * nW5(x * 0.0004 - 3.7, z * 0.0004 + 2.2));
 let homeForest = new Map(); // tile key -> hand-placed trees in it
+// Fields are cells of a jittered grid; many of their borders are hedgerows: shrubs with a tree now and then.
+const FIELD = 190;
+function fieldEdge(x, z) {
+  const ci = Math.floor(x / FIELD), cj = Math.floor(z / FIELD);
+  let d1 = 1e18, d2 = 1e18, a1 = 0, b1 = 0, a2 = 0, b2 = 0;
+  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+    const i = ci + a, j = cj + b;
+    const px = (i + 0.15 + 0.7 * hash2i(i, j, 71)) * FIELD, pz = (j + 0.15 + 0.7 * hash2i(i, j, 72)) * FIELD;
+    const d = (px - x) ** 2 + (pz - z) ** 2;
+    if (d < d1) { d2 = d1; a2 = a1; b2 = b1; d1 = d; a1 = i; b1 = j; } else if (d < d2) { d2 = d; a2 = i; b2 = j; }
+  }
+  // distance to the border between the two nearest fields, and whether that border is a hedge
+  const lo = a1 < a2 || (a1 === a2 && b1 < b2);
+  const hedge = hash2i(lo ? a1 * 131 + b1 : a2 * 131 + b2, lo ? a2 * 137 + b2 : a1 * 137 + b1, 73) < 0.55;
+  return { d: (Math.sqrt(d2) - Math.sqrt(d1)) * 0.5, hedge };
+}
 function makeForestTile(i, j) {
   const r = mulberry32(Math.floor(hash2i(i, j, 3131) * 4294967296));
   const x0 = i * FT, z0 = j * FT, trees = [], coll = [], shrubs = [];
-  const away = (x, z) => smooth(2400, 3300, Math.hypot(x - HOME_C.x, z - HOME_C.z));
+  // the countryside starts just past the home meadow and its hand-placed woods
+  const away = (x, z) => smooth(300, 750, Math.hypot(x - HOME_C.x, z - HOME_C.z));
   const dry = (x, z, h) => { const L = lakeAt(x, z); return !L || L.wl - h < -0.6; };
   const tint = (k) => { const t = lerp(0.75, 1.3, r()); return [t * lerp(0.9, 1.25, r()) * k, t, t * lerp(0.75, 1.0, r())]; };
   const G = 23, cell = FT / G;
@@ -2094,13 +2243,37 @@ function makeForestTile(i, j) {
     const sc = kind === 'poplar' ? lerp(11, 17, r()) : lerp(9, 17, r()), wd = sc * lerp(0.8, 1.25, r());
     trees.push({ kind, x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
   }
-  // a few lone trees and many shrubs out in the open
-  for (let k = 0; k < 18; k++) {
+  // hedgerows along field borders
+  const HS = 6, HG = FT / HS;
+  for (let gx = 0; gx < HG; gx++) for (let gz = 0; gz < HG; gz++) {
+    const x = x0 + (gx + r()) * HS, z = z0 + (gz + r()) * HS, keep = r(), rank = r(), pick = r();
+    const fe = fieldEdge(x, z);
+    if (!fe.hedge || fe.d > 2.2 || keep > 0.85 * away(x, z) || woodsMask(x, z) > 0.4) continue;
+    const h = heightAt(x, z);
+    if (!dry(x, z, h)) continue;
+    if (pick < 0.1) {
+      const sc = lerp(9, 15, r()), wd = sc * lerp(0.85, 1.2, r()), kind = r() < 0.6 ? 'broad' : 'oval';
+      trees.push({ kind, x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
+    } else {
+      const sc = lerp(2.2, 3.8, r());
+      trees.push({ kind: 'shrub', x, y: h - 0.3, z, rot: r() * TAU, sx: sc * 1.5, sy: sc, sz: sc * 1.3, col: tint(1.05), s: sc, rank });
+    }
+  }
+  // boulders, most of them on slopes and high ground
+  for (let k = 0; k < 40; k++) {
+    const x = x0 + r() * FT, z = z0 + r() * FT, rank = r(), u = r();
+    const h = heightAt(x, z), slope = Math.hypot(heightAt(x + 2, z) - heightAt(x - 2, z), heightAt(x, z + 2) - heightAt(x, z - 2)) / 4;
+    if (u > (0.12 + 0.8 * smooth(0.12, 0.45, slope) + 0.3 * smooth(25, 90, h)) * away(x, z) || !dry(x, z, h)) continue;
+    const sc = lerp(0.35, 1.0, r() ** 2) * (1.2 + 1.6 * smooth(0.12, 0.5, slope)), g = lerp(0.8, 1.15, r());
+    trees.push({ kind: 'rock', x, y: h - 0.22 * sc, z, rot: r() * TAU, sx: sc * lerp(0.9, 1.4, r()), sy: sc * lerp(0.5, 0.85, r()), sz: sc, col: [g, g * lerp(0.97, 1.02, r()), g * lerp(0.92, 1.0, r())], s: sc, rank });
+  }
+  // lone trees and shrubs out in the open
+  for (let k = 0; k < 40; k++) {
     const x = x0 + r() * FT, z = z0 + r() * FT, what = r(), rank = r();
     if (woodsMask(x, z) > 0.3 || r() > away(x, z)) continue;
     const h = heightAt(x, z);
     if (!dry(x, z, h)) continue;
-    if (what < 0.3) {
+    if (what < 0.35) {
       const sc = lerp(10, 17, r()), wd = sc * lerp(0.9, 1.3, r());
       trees.push({ kind: 'broad', x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
     } else {
@@ -2112,6 +2285,7 @@ function makeForestTile(i, j) {
   if (home) trees.push(...home);
   for (const t of trees) {
     if (t.kind === 'shrub') { coll.push([t.x, t.z, t.s * 0.5]); shrubs.push([t.x, t.z, t.s * 0.62]); }
+    else if (t.kind === 'rock') { coll.push([t.x, t.z, Math.max(t.sx, t.sz) * 0.8]); shrubs.push([t.x, t.z, Math.max(t.sx, t.sz) + 0.2]); }
     else coll.push([t.x, t.z, 0.04 * (t.kind === 'far' ? t.s * 0.6 : t.s) + 0.15]);
   }
   if (i === 0 && j === -1) coll.push([0.05, -0.05, 0.8]); // the swing tree's trunk
@@ -2134,6 +2308,30 @@ function obstaclesNear(x, z, r, kind, out = []) {
   return out;
 }
 
+// A boulder: a dented, flattened icosahedron with faceted faces, grey stone with moss on top.
+function rockGeo() {
+  const g = new THREE.IcosahedronGeometry(1, 2);
+  g.deleteAttribute('uv');
+  const pa = g.attributes.position, v = new V3();
+  for (let i = 0; i < pa.count; i++) {
+    v.set(pa.getX(i), pa.getY(i), pa.getZ(i));
+    const k = 1 + 0.2 * Math.sin(v.x * 3.1 + v.y * 1.7) * Math.cos(v.z * 2.3 - v.x) + 0.1 * Math.sin(v.y * 5.3 + v.z * 4.1 + 1.3) + 0.06 * Math.sin(v.x * 9.1 - v.z * 7.3);
+    v.multiplyScalar(k);
+    if (v.y < -0.15) v.y = -0.15 + (v.y + 0.15) * 0.35;
+    pa.setXYZ(i, v.x, v.y + 0.15, v.z);
+  }
+  g.computeVertexNormals();
+  const na = g.attributes.normal, col = new Float32Array(pa.count * 3);
+  for (let i = 0; i < pa.count; i++) {
+    const n = 0.5 + 0.5 * Math.sin(pa.getX(i) * 4.7 + pa.getZ(i) * 3.9) * Math.cos(pa.getY(i) * 5.1);
+    const moss = smooth(0.55, 0.9, na.getY(i)) * (0.5 + 0.5 * n);
+    const grey = 0.075 + 0.05 * n;
+    col.set([lerp(grey, 0.04, moss), lerp(grey * 0.97, 0.06, moss), lerp(grey * 0.9, 0.022, moss)], i * 3);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
 function buildForest(homeList, leafTex) {
   homeForest = new Map();
   for (const t of homeList) {
@@ -2150,17 +2348,26 @@ function buildForest(homeList, leafTex) {
     key: 'shrub', light: true,
     uniforms: { uWrap: { value: 0.55 }, uTrans: { value: 0.45 }, uTransCol: { value: new THREE.Color(1.0, 0.9, 0.45) } },
   });
+  const rockMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+    key: 'rock', light: true,
+    uniforms: { uWrap: { value: 0.25 }, uTrans: { value: 0.0 }, uTransCol: { value: new THREE.Color(1, 1, 1) } },
+  });
   const shapes = {
     broad: blobTree(mulberry32(40), TREE_SHAPES.broad), oval: blobTree(mulberry32(41), TREE_SHAPES.oval),
     poplar: blobTree(mulberry32(42), TREE_SHAPES.poplar), far: blobTree(mulberry32(43), TREE_SHAPES.far),
     shrub: blobTree(mulberry32(12), SHRUB_SHAPE),
+    // cheap shapes for far away: a few lumps each
+    tiny: blobTree(mulberry32(44), { trunkH: 0.4, cy: 0.62, rx: 0.3, ry: 0.3, lumps: 3, r0: 0.17, r1: 0.22, detail: 0 }),
+    shrubFar: blobTree(mulberry32(45), { trunkH: 0.1, cy: 0.42, rx: 0.4, ry: 0.3, lumps: 5, r0: 0.16, r1: 0.22, detail: 0 }),
   };
   for (const k in shapes) shapes[k] = mergeVertices(shapes[k]);
-  const caps = { broad: 6000, oval: 4000, poplar: 2600, far: 26000, shrub: 3000 };
+  shapes.rock = rockGeo();
+  const caps = { broad: 6000, oval: 4000, poplar: 2600, far: 30000, shrub: 3000, tiny: 30000, shrubFar: 12000, rock: 5000 };
   const group = new THREE.Group();
   const bins = {};
   for (const k in shapes) {
-    const mat = k === 'shrub' ? shrubMat : treeMat;
+    if (k === 'tiny') continue; // only drawn in the distance
+    const mat = k === 'rock' ? rockMat : k === 'shrub' || k === 'shrubFar' ? shrubMat : treeMat;
     const main = new THREE.InstancedMesh(shapes[k], mat, caps[k]);
     const cast = new THREE.InstancedMesh(shapes[k], mat, 400);
     cast.castShadow = cast.receiveShadow = true;
@@ -2236,8 +2443,8 @@ function buildForest(homeList, leafTex) {
   // leafy, shadow-casting or plain shapes by distance; everything beyond, thousands of distant
   // trees, is redone only when the anchor moves on (every 150 m), once its tiles are all made.
   const farBins = {};
-  for (const k of ['broad', 'oval', 'poplar', 'far']) {
-    const mesh = new THREE.InstancedMesh(shapes[k], treeMat, caps[k]);
+  for (const k of ['broad', 'oval', 'poplar', 'far', 'tiny', 'shrubFar']) {
+    const mesh = new THREE.InstancedMesh(shapes[k], k === 'shrubFar' ? shrubMat : treeMat, caps[k]);
     mesh.setColorAt(0, new THREE.Color()); mesh.count = 0;
     group.add(mesh);
     farBins[k] = mesh;
@@ -2284,13 +2491,14 @@ function buildForest(homeList, leafTex) {
       const tile = forestTiles.get(key);
       if (!tile) { farDirty = true; return; } // not made yet: done again once it is
       for (const t of tile.trees) {
-        if (!t.home && td > CUT && t.rank > (td < 1600 ? 0.55 : 0.2)) break; // sorted by rank
+        if (!t.home && td > CUT && t.rank > (td < 1500 ? 0.7 : 0.4)) break; // sorted by rank
         const dx = t.x - ax, dz = t.z - az, d2 = dx * dx + dz * dz;
-        if (d2 < C2 || d2 > (t.home ? RH2 : R2) || t.kind === 'shrub') continue;
-        if (t.home) { write(farBins[t.kind], t, 1); continue; }
+        if (d2 < C2 || d2 > (t.home ? RH2 : R2) || t.kind === 'rock') continue;
         const d = Math.sqrt(d2);
-        if (d < 1600) { if (t.rank < 0.55) write(farBins.far, t, 1.25); }
-        else if (t.rank < 0.2) write(farBins.far, t, 1.6);
+        if (t.kind === 'shrub') { if (d < 1100 && t.rank < 0.7) write(farBins.shrubFar, t, 1); continue; }
+        if (t.home) { write(farBins[t.kind], t, 1); continue; }
+        if (d < 1500) { if (t.rank < 0.7) write(farBins.far, t, 1.15); }
+        else if (t.rank < 0.4) write(farBins.tiny, t, 1.45);
       }
     });
     flush(farMeshes);
@@ -2306,9 +2514,11 @@ function buildForest(homeList, leafTex) {
           const ux = t.x - ax, uz = t.z - az;
           if (ux * ux + uz * uz >= C2) continue;
           const dx = t.x - cx, dz = t.z - cz, d = Math.sqrt(dx * dx + dz * dz);
+          if (t.kind === 'rock') { if (d < 700) write(d < 45 ? bins.rock.cast : bins.rock.main, t, 1); continue; }
           if (t.kind === 'shrub') {
             if (d < NEAR * 0.7) leafy(t, d, 1);
             else if (d < 320) write(d < 45 ? bins.shrub.cast : bins.shrub.main, t, 1);
+            else write(bins.shrubFar.main, t, 1);
             continue;
           }
           if (t.home && t.kind === 'far') { if (d < NEAR) leafy(t, d, 0.62, 'broad'); else write(d < 45 ? bins.broad.cast : bins.broad.main, t, 0.62); continue; }
@@ -2409,6 +2619,22 @@ void main() {
     float front = age * 0.85;
     float env = exp(-pow((d - front) * 1.6, 2.0)) * exp(-age * 0.65) * r.w;
     grad += (dv / max(d, 1e-3)) * sin((d - front) * 14.0) * env * 0.3;
+  }
+  // raindrops: rings in a scatter of cells, a fresh one every second or so, and a rougher surface
+  if (uRain > 0.01) {
+    float rf = (1.0 - smoothstep(8.0, 34.0, dist)) * uRain;
+    for (int l = 0; l < 2; l++) {
+      vec2 p = vWP.xz * 2.2 + float(l) * vec2(0.37, 0.71);
+      vec2 id = floor(p), f = fract(p);
+      float h = hash12(id + float(l) * 13.1);
+      vec2 o = vec2(hash12(id + 3.7), hash12(id + 8.1)) * 0.6 + 0.2;
+      float t = fract(uTime * 1.1 + h);
+      vec2 dv = f - o;
+      float dd = length(dv), rr = t * 0.42;
+      float env = exp(-pow((dd - rr) * 26.0, 2.0)) * (1.0 - t) * step(h, 0.3 + 0.7 * uRain);
+      grad += (dv / max(dd, 1e-3)) * sin((dd - rr) * 60.0) * env * rf * 0.45;
+    }
+    grad += (vec2(vnoise(vWP.xz * 9.0 + uTime * 3.0), vnoise(vWP.zx * 9.0 - uTime * 3.0)) - 0.5) * 0.12 * uRain;
   }
   vec3 N = normalize(vec3(-grad.x, 1.0, -grad.y));
   float cosT = clamp(dot(N, V), 0.0, 1.0);
@@ -3803,6 +4029,95 @@ function buildBats(birdMesh) {
   return { mesh, update, follow };
 }
 
+// Rain: thin streaks in a 40 m box that travels with the camera, while each drop keeps its place in
+// the world (so walking through the rain looks right). How many fall is set by instanceCount.
+function buildRain() {
+  const N = isMobile ? 4000 : 10000;
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, 0, 0, 1, 0, 0, 1, 1, 0, -1, 1, 0], 3));
+  geo.setIndex([0, 1, 2, 0, 2, 3]);
+  const rnd = mulberry32(7777), seed = new Float32Array(N * 4);
+  for (let i = 0; i < N * 4; i++) seed[i] = rnd();
+  geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seed, 4));
+  geo.instanceCount = 0;
+  const uniforms = { uTime: U.uTime, uWindV: { value: new THREE.Vector2() }, uRainCol: { value: new THREE.Color() }, uRainA: { value: 0 } };
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: /* glsl */`
+      uniform float uTime; uniform vec2 uWindV; attribute vec4 aSeed; varying float vA;
+      void main() {
+        const float W = 40.0, H = 24.0;
+        float speed = 8.5 + 3.0 * aSeed.w;
+        vec3 vel = vec3(uWindV.x, -speed, uWindV.y);
+        vec3 c = cameraPosition, p;
+        p.x = c.x + (fract(aSeed.x + (uWindV.x * uTime - c.x) / W) - 0.5) * W;
+        p.z = c.z + (fract(aSeed.y + (uWindV.y * uTime - c.z) / W) - 0.5) * W;
+        p.y = c.y + (fract(aSeed.z + (-speed * uTime - c.y) / H) - 0.5) * H;
+        vec3 dir = normalize(vel);
+        vec3 toP = p - c;
+        float dist = length(toP);
+        vec3 side = normalize(cross(dir, toP / max(dist, 1e-3)));
+        float w = 0.002 + dist * 0.0006;
+        vec3 wp = p - dir * position.y * 0.45 + side * position.x * w;
+        vA = (1.0 - smoothstep(10.0, 19.0, dist)) * smoothstep(1.2, 3.5, dist) * (1.0 - 0.75 * position.y);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uRainCol; uniform float uRainA; varying float vA;
+      void main() { gl_FragColor = vec4(uRainCol, vA * uRainA); }`,
+    transparent: true, depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 2;
+  mesh.layers.set(1); // not in the lake's reflection
+  function update(rain) {
+    geo.instanceCount = Math.round(N * clamp(rain * 1.25, 0, 1));
+    mesh.visible = geo.instanceCount > 0;
+    uniforms.uRainA.value = 0.14 + 0.22 * rain;
+    const a = 1.1, w = U.uWind.value; // the wind blows from the same quarter as it bends the grass
+    uniforms.uWindV.value.set(Math.cos(a) * w * 2.2, Math.sin(a) * w * 2.2);
+    uniforms.uRainCol.value.copy(hemiLight.color).multiplyScalar(hemiLight.intensity * 0.55 + 0.05)
+      .add(_grey.copy(sunLight.color).multiplyScalar(sunLight.intensity * 0.04));
+  }
+  return { mesh, update };
+}
+
+// Weather drifts towards what the panel asks for over a few seconds; wet ground soaks up and dries
+// slowly; in a storm, lightning now and then.
+function updateWeather(dt) {
+  let changed = false;
+  for (const k of ['clouds', 'rain', 'fog']) {
+    const d = WX.target[k] - WX[k];
+    if (Math.abs(d) < 1e-4) continue;
+    WX[k] = Math.abs(d) < 2e-3 ? WX.target[k] : WX[k] + d * (1 - Math.exp(-dt * 0.55));
+    changed = true;
+  }
+  if (changed && !playing) applyTime(TOD.hour);
+  WX.wind += (WX.target.wind - WX.wind) * (1 - Math.exp(-dt * 0.6));
+  U.uWind.value = WX.wind * 1.4;
+  const w = U.uWet.value;
+  U.uWet.value = clamp(WX.rain > 0.05 ? w + dt * WX.rain / 25 : w - dt / 120, 0, 1);
+  const wd = 0.0012 + 0.005 * U.uWind.value; // in cloud-noise units (about 3.3 km) per second
+  U.uCloudOff.value.x += Math.cos(1.1) * wd * dt;
+  U.uCloudOff.value.y += Math.sin(1.1) * wd * dt;
+  // lightning
+  const storm = smooth(0.55, 0.9, WX.rain) * smooth(0.7, 0.95, WX.clouds);
+  let flash = 0;
+  if (storm > 0) {
+    WX.nextFlash -= dt;
+    if (WX.nextFlash < 0 && WX.flashT < 0) { WX.flashT = 0; WX.nextFlash = 5 + Math.random() * 14; }
+  }
+  if (WX.flashT >= 0) {
+    const t = (WX.flashT += dt);
+    flash = t < 0.07 ? 1 : t < 0.15 ? 0.2 : t < 0.24 ? 0.8 : 0.8 * Math.exp(-(t - 0.24) * 9);
+    if (t > 1.2) WX.flashT = -1;
+  }
+  U.uFlash.value = flash * storm;
+  hemiLight.intensity = TOD.hemiI + U.uFlash.value * 2.4;
+  rain.update(WX.rain);
+}
+
 /* ------------------------------------------------------------------ */
 /*  Post-processing: god rays + sun star, bloom, filmic grade           */
 /* ------------------------------------------------------------------ */
@@ -3949,7 +4264,7 @@ const GradeShader = {
 /* ------------------------------------------------------------------ */
 /*  Build everything                                                   */
 /* ------------------------------------------------------------------ */
-let swing, birds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes;
+let swing, birds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes, rain;
 
 async function init() {
   await step('Painting the sky…');
@@ -4013,6 +4328,8 @@ async function init() {
   scene.add(fireflies);
   motes = buildMotes();
   scene.add(motes);
+  rain = buildRain();
+  scene.add(rain.mesh);
 
   await step('Letting the mist settle…');
   const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: Q.samples });
@@ -4037,6 +4354,7 @@ async function init() {
   controls.panSpeed = 0.6;
   controls.addEventListener('start', () => { tween = null; setPressed(null); });
 
+  setWeather(true);
   setHour(startHour());
   const start = viewFromHash();
   goTo(start === 'walk' ? 'meadow' : start, true);
@@ -4046,7 +4364,7 @@ async function init() {
   }
   if (start === 'walk') enterWalk();
   settleWorld();
-  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, forestTile, lakeAt, lakeEdge, cellLake, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
+  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, controls, settleWorld, WX, U, rain, forestTile, lakeAt, lakeEdge, cellLake, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
 
   renderer.compile(scene, camera);
   composer.render(0.016);
@@ -4077,11 +4395,27 @@ function setHour(h) {
   if (document.activeElement !== slider) slider.value = TOD.hour.toFixed(2);
   slider.setAttribute('aria-valuetext', hh + ', ' + phaseName(TOD.hour).toLowerCase());
   $('title').textContent = meadowName(TOD.hour);
+  refreshInfo();
+}
+function weatherWord() {
+  const { clouds: c, rain: r, fog: f } = WX.target;
+  if (r > 0.6 && c > 0.85) return 'thunderstorm';
+  if (r > 0.3) return 'rain';
+  if (r > 0.05) return 'drizzle';
+  if (f > 0.8) return c > 0.6 ? 'grey and misty' : 'misty';
+  if (c > 0.88) return 'overcast';
+  if (c > 0.45) return 'cloudy';
+  if (c > 0.12) return 'a few clouds';
+  return '';
+}
+function refreshInfo() {
   const el = THREE.MathUtils.radToDeg(TOD.sunEl);
-  let info = hh + ' · ' + phaseName(TOD.hour);
-  if (el > 0.5) info += ` · sun ${Math.round(el)}° high`;
-  else if (TOD.night > 0.5) info += ' · moonlight';
-  if (U.uFrost.value > 0.5 && el < 25) info += ' · first frost';
+  let info = fmtHour(TOD.hour) + ' · ' + phaseName(TOD.hour);
+  const wx = weatherWord(), dull = WX.target.clouds > 0.75;
+  if (el > 0.5 && !dull) info += ` · sun ${Math.round(el)}° high`;
+  else if (TOD.night > 0.5 && !dull) info += ' · moonlight';
+  if (wx) info += ' · ' + wx;
+  if (U.uFrost.value > 0.5 && el < 25 && WX.target.rain < 0.05) info += ' · first frost';
   $('sunInfo').textContent = info;
 }
 $('time').addEventListener('input', (e) => { setPlaying(false); setHour(+e.target.value); });
@@ -4434,9 +4768,61 @@ function setPrompt(t) {
 /*  Orbit-mode interaction                                             */
 /* ------------------------------------------------------------------ */
 $('push').addEventListener('click', () => swing && swing.push());
-if (reducedMotion) $('wind').value = 15;
-$('wind').addEventListener('input', (e) => { U.uWind.value = (e.target.value / 100) * 1.4; });
-U.uWind.value = ($('wind').value / 100) * 1.4;
+
+/* ------------------------------------------------------------------ */
+/*  Weather panel                                                      */
+/* ------------------------------------------------------------------ */
+const WX_PRESETS = {
+  clear: { clouds: 0, rain: 0, fog: 50, wind: 45 },
+  fair: { clouds: 35, rain: 0, fog: 45, wind: 40 },
+  cloudy: { clouds: 78, rain: 0, fog: 55, wind: 55 },
+  misty: { clouds: 30, rain: 0, fog: 92, wind: 8 },
+  rain: { clouds: 90, rain: 55, fog: 62, wind: 55 },
+  storm: { clouds: 100, rain: 100, fog: 66, wind: 92 },
+};
+const WX_KEYS = ['clouds', 'rain', 'fog', 'wind'];
+if (reducedMotion) { WX_PRESETS.clear.wind = 15; $('wind').value = 15; }
+function syncWeatherUI() {
+  const v = {};
+  for (const k of WX_KEYS) { v[k] = +$(k).value; $(k + 'Out').textContent = v[k]; }
+  for (const b of document.querySelectorAll('[data-wx]')) {
+    const p = WX_PRESETS[b.dataset.wx];
+    b.setAttribute('aria-pressed', String(WX_KEYS.every((k) => p[k] === v[k])));
+  }
+}
+// From the sliders to the weather; `now` skips the drift (for links and the first frame).
+function setWeather(now) {
+  for (const k of WX_KEYS) WX.target[k] = $(k).value / 100;
+  if (now) {
+    for (const k of WX_KEYS) WX[k] = WX.target[k];
+    U.uWet.value = smooth(0.05, 0.6, WX.rain);
+    U.uWind.value = WX.wind * 1.4;
+    applyTime(TOD.hour);
+  }
+  syncWeatherUI();
+  refreshInfo();
+}
+for (const k of WX_KEYS) $(k).addEventListener('input', () => setWeather(false));
+for (const b of document.querySelectorAll('[data-wx]')) {
+  b.addEventListener('click', () => {
+    const p = WX_PRESETS[b.dataset.wx];
+    for (const k of WX_KEYS) $(k).value = p[k];
+    setWeather(false);
+  });
+}
+const wxPanel = $('wxPanel'), wxBtn = $('wxBtn');
+function openWeather(on) {
+  wxPanel.hidden = !on;
+  wxBtn.setAttribute('aria-expanded', String(on));
+}
+wxBtn.addEventListener('click', () => openWeather(wxPanel.hidden));
+wxPanel.addEventListener('keydown', (e) => { if (e.key === 'Escape') { openWeather(false); wxBtn.focus(); } });
+// keep the panel just above the dock, however many rows the dock wraps to
+new ResizeObserver(() => document.documentElement.style.setProperty('--dock-h', $('dock').offsetHeight + 'px')).observe($('dock'));
+for (const k of WX_KEYS) {
+  const v = params.get(k);
+  if (v !== null && Number.isFinite(+v)) $(k).value = clamp(+v, 0, 100);
+}
 
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
 let downAt = null;
@@ -4607,10 +4993,13 @@ function frame() {
   // life
   const h = TOD.hour;
   followLife();
+  updateWeather(dt);
+  const dryish = WX.rain < 0.25;
   birds.update(dt);
-  birds.mesh.visible = TOD.day > 0.4;
-  bats.update(dt, TOD.night > 0.25 && ((h > 19.9 && h < 23.2) || (h > 3.6 && h < 5.7)));
-  butterflies.update(t, h > 8.2 && h < 19.4);
+  birds.mesh.visible = TOD.day > 0.4 && WX.rain < 0.4;
+  fireflies.visible = dryish;
+  bats.update(dt, dryish && TOD.night > 0.25 && ((h > 19.9 && h < 23.2) || (h > 3.6 && h < 5.7)));
+  butterflies.update(t, h > 8.2 && h < 19.4 && WX.rain < 0.12 && WX.clouds < 0.8);
   let threat = null;
   if (player.mode !== 'orbit') threat = { x: player.pos.x, z: player.pos.z, fast: player.speed > 4.5 };
   else if (camera.position.y - heightAt(camera.position.x, camera.position.z) < 2.6) threat = { x: camera.position.x, z: camera.position.z, fast: false };
