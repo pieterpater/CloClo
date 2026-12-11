@@ -101,6 +101,11 @@ body {
 .dock .push { background: var(--ember); color: var(--ember-ink); font-weight: 600; padding-inline: 14px; }
 .dock .push:hover { background: var(--ember); filter: brightness(1.08); }
 .clock { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 4px; font-size: 0.74rem; color: var(--ink-soft); }
+/* Run speed: only shown on foot */
+.runspd { display: none; align-items: center; gap: 8px; padding: 0 6px 0 4px; font-size: 0.74rem; color: var(--ink-soft); }
+body.walking .runspd { display: flex; }
+.runspd input { width: 92px; accent-color: var(--ember); }
+.runspd output { min-width: 2.3em; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 500; }
 .dock .wx-btn { display: flex; align-items: center; gap: 6px; }
 .dock .wx-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .dock .wx-btn[aria-expanded="true"] { background: var(--glass-hi); box-shadow: inset 0 0 0 1px var(--edge); }
@@ -192,6 +197,7 @@ body.locked .walk-help { opacity: 0; }
   .dock button { padding: 9px 9px; font-size: 0.76rem; }
   .clock input { width: 112px; }
   .clock .lbl { display: none; }
+  .runspd input { width: 72px; }
   .wx-sliders { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   body.walking .views { display: none; }
 }
@@ -225,6 +231,7 @@ body.locked .walk-help { opacity: 0; }
     <button id="v-above" type="button" aria-pressed="false">Above</button>
   </div>
   <button id="walk" class="walk" type="button" aria-pressed="false">Walk</button>
+  <label class="runspd" for="runSpeed" title="How fast Shift, or pushing the stick all the way, makes you run">Run <input id="runSpeed" type="range" min="1" max="10" step="0.5" value="1"> <output id="runOut" for="runSpeed">×1</output></label>
   <button id="push" class="push" type="button">Push the swing</button>
   <div class="clock">
     <button id="play" class="play" type="button" aria-pressed="false" aria-label="Let the day pass"></button>
@@ -256,8 +263,8 @@ body.locked .walk-help { opacity: 0; }
   <p id="prompt" class="prompt" aria-live="polite"></p>
   <div id="walkHelp" class="walk-help">
     <strong>On foot</strong>
-    <span class="kb">Click to look around with the mouse · WASD or arrows to walk · Shift to run · Space to jump · E to sit on the swing · Esc frees the mouse</span>
-    <span class="tc">Left thumb walks, push further to run · drag on the right to look around</span>
+    <span class="kb">Click to look around with the mouse · WASD or arrows to walk · Shift to run (the Run slider sets how fast) · Space to jump · E to sit on the swing · Esc frees the mouse</span>
+    <span class="tc">Left thumb walks, push further to run (the Run slider sets how fast) · drag on the right to look around</span>
   </div>
   <div id="joy" class="joy" aria-hidden="true"><div class="knob"></div></div>
   <div class="tbtns">
@@ -2452,7 +2459,7 @@ function buildForest(homeList, leafTex) {
   const R = Q.woods, RH = 5600, CUT = 450; // hand-placed home woods reach further
   const nearMeshes = [], farMeshes = Object.values(farBins);
   group.traverse((o) => { if (o.isInstancedMesh) { o.frustumCulled = false; if (!farMeshes.includes(o)) nearMeshes.push(o); } }); // they surround you anyway
-  const anchor = new V3(1e9, 0, 1e9), pending = new V3(), last = new V3(1e9, 0, 1e9);
+  const anchor = new V3(1e9, 0, 1e9), nearAnchor = new V3(1e9, 0, 1e9), pending = new V3(), last = new V3(1e9, 0, 1e9);
   let NEAR = 0, hasPending = false, farDirty = false;
   function tilesAround(cx, cz, fn, reach = RH) {
     const RR = Math.min(reach, RH);
@@ -2481,15 +2488,26 @@ function buildForest(homeList, leafTex) {
       mesh.instanceColor.clearUpdateRanges(); mesh.instanceColor.addUpdateRange(0, mesh.count * 3); mesh.instanceColor.needsUpdate = true;
     }
   };
-  function rebuildFar() {
+  // The far pass is built a few milliseconds per frame into the instance arrays while the meshes go
+  // on showing (and drawing from the GPU copy of) the last one; then it is swapped in whole, and the
+  // near ring moves to the same anchor at that moment so the two always meet without gaps or doubles.
+  let farJob = null;
+  function startFar() {
     farDirty = false;
-    for (const mesh of farMeshes) mesh.count = 0;
-    const ax = anchor.x, az = anchor.z, R2 = R * R, RH2 = RH * RH, C2 = CUT * CUT;
+    const ax = anchor.x, az = anchor.z, C2 = CUT * CUT, list = [];
     tilesAround(ax, az, (i, j, key, td) => {
       const fx = Math.max(Math.abs(i * FT - ax), Math.abs((i + 1) * FT - ax)), fz = Math.max(Math.abs(j * FT - az), Math.abs((j + 1) * FT - az));
-      if (fx * fx + fz * fz < C2) return; // wholly inside the near part
+      if (fx * fx + fz * fz >= C2) list.push([key, td]); // else wholly inside the near part
+    });
+    farJob = { list, at: 0, ax, az, counts: farMeshes.map(() => 0) };
+  }
+  function stepFar(budgetMs) {
+    const J = farJob, t0 = performance.now(), ax = J.ax, az = J.az, R2 = R * R, RH2 = RH * RH, C2 = CUT * CUT;
+    const showing = farMeshes.map((mesh, k) => { const c = mesh.count; mesh.count = J.counts[k]; return c; });
+    while (J.at < J.list.length && performance.now() - t0 < budgetMs) {
+      const [key, td] = J.list[J.at++];
       const tile = forestTiles.get(key);
-      if (!tile) { farDirty = true; return; } // not made yet: done again once it is
+      if (!tile) { farDirty = true; continue; } // not made yet: done again once it is
       for (const t of tile.trees) {
         if (!t.home && td > CUT && t.rank > (td < 1500 ? 0.7 : 0.4)) break; // sorted by rank
         const dx = t.x - ax, dz = t.z - az, d2 = dx * dx + dz * dz;
@@ -2500,12 +2518,18 @@ function buildForest(homeList, leafTex) {
         if (d < 1500) { if (t.rank < 0.7) write(farBins.far, t, 1.15); }
         else if (t.rank < 0.4) write(farBins.tiny, t, 1.45);
       }
-    });
+    }
+    const done = J.at >= J.list.length;
+    farMeshes.forEach((mesh, k) => { J.counts[k] = mesh.count; if (!done) mesh.count = showing[k]; });
+    if (!done) return false;
     flush(farMeshes);
+    nearAnchor.set(ax, 0, az);
+    farJob = null;
+    return true;
   }
   function rebuildNear(cam) {
     for (const mesh of nearMeshes) mesh.count = 0;
-    const ax = anchor.x, az = anchor.z, cx = cam.x, cz = cam.z, C2 = CUT * CUT;
+    const ax = nearAnchor.x, az = nearAnchor.z, cx = cam.x, cz = cam.z, C2 = CUT * CUT;
     for (let i = Math.floor((ax - CUT) / FT); i <= Math.floor((ax + CUT) / FT); i++)
       for (let j = Math.floor((az - CUT) / FT); j <= Math.floor((az + CUT) / FT); j++) {
         const tile = forestTiles.get(ftKey(i, j));
@@ -2532,14 +2556,14 @@ function buildForest(homeList, leafTex) {
   function update(cam, budgetMs = 2, leafyOn = true) {
     const nearR = leafyOn ? Q.leafy : 0;
     let redoNear = nearR !== NEAR;
-    if (!hasPending && Math.hypot(cam.x - anchor.x, cam.z - anchor.z) > 150) { pending.copy(cam); hasPending = true; }
+    if (!hasPending && !farJob && Math.hypot(cam.x - anchor.x, cam.z - anchor.z) > 150) { pending.copy(cam); hasPending = true; }
     // the anchor moves as soon as the tiles near it exist; distant ones follow over the next frames
     if (hasPending && makeTiles(pending, budgetMs, CUT + FT)) {
       anchor.copy(pending); hasPending = false;
-      rebuildFar();
-      redoNear = true;
-    } else if (!hasPending && farDirty && makeTiles(anchor, budgetMs)) rebuildFar();
-    if (anchor.x > 1e8) return; // nothing made yet
+      startFar();
+    } else if (!hasPending && !farJob && farDirty && makeTiles(anchor, budgetMs)) startFar();
+    if (farJob && stepFar(budgetMs)) redoNear = true;
+    if (nearAnchor.x > 1e8) return; // nothing made yet
     if (redoNear || Math.hypot(cam.x - last.x, cam.z - last.z) > 18) {
       NEAR = nearR;
       last.copy(cam);
@@ -4505,6 +4529,8 @@ addEventListener('hashchange', () => {
 /*  On foot: walking, running, jumping, swimming, sitting on the swing */
 /* ------------------------------------------------------------------ */
 const EYE = 1.62, SEAT_EYE = 0.74;
+const RUN_SPEED = 7.2; // m/s at ×1 on the Run slider
+let runMul = 1;
 const player = { mode: 'orbit', pos: new V3(), vel: new V3(), yaw: 0, pitch: 0, onGround: true, bob: 0, ripT: 0, jump: false, lastSeat: new V3(), seatVel: new V3(), speed: 0, swim: false, moved: false };
 const keys = new Set();
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 && isMobile;
@@ -4686,7 +4712,7 @@ function updateWalk(dt) {
   const onDeck = onJetty(p.pos.x, p.pos.z) && p.pos.y > JETTY.top - 0.3;
   const depth = onDeck ? -1 : waterDepth(p.pos.x, p.pos.z);
   const swimming = depth > 1.1;
-  let speed = swimming ? (run ? 2.4 : 1.6) : run ? 7.2 : 3.4;
+  let speed = swimming ? (run ? 2.4 : 1.6) : run ? RUN_SPEED * runMul : 3.4;
   if (!swimming && depth > 0) speed *= lerp(1, 0.4, clamp(depth / 1.1, 0, 1));
   const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw), rx = Math.cos(p.yaw), rz = -Math.sin(p.yaw);
   const wx = (fx * iz + rx * ix) * speed, wz = (fz * iz + rz * ix) * speed;
@@ -4702,19 +4728,25 @@ function updateWalk(dt) {
     if (p.jump && p.onGround) { p.vel.y = 5.6; p.onGround = false; }
   }
   p.jump = false;
-  let nx = p.pos.x + p.vel.x * dt, nz = p.pos.z + p.vel.z * dt;
-  for (const [cx, cz, cr] of obstaclesNear(nx, nz, 0.6, 'coll', _obsW)) {
-    const dx = nx - cx, dz = nz - cz, d = Math.hypot(dx, dz), m = cr + 0.28;
-    if (d < m && d > 1e-5) { nx = cx + (dx / d) * m; nz = cz + (dz / d) * m; }
+  // move in half-metre steps so a fast runner still bumps into trunks and rocks
+  const mx = p.vel.x * dt, mz = p.vel.z * dt, nSub = Math.min(12, Math.max(1, Math.ceil(Math.hypot(mx, mz) / 0.5)));
+  let nx = p.pos.x, nz = p.pos.z;
+  for (let s = 0; s < nSub; s++) {
+    nx += mx / nSub; nz += mz / nSub;
+    for (const [cx, cz, cr] of obstaclesNear(nx, nz, 0.6, 'coll', _obsW)) {
+      const dx = nx - cx, dz = nz - cz, d = Math.hypot(dx, dz), m = cr + 0.28;
+      if (d < m && d > 1e-5) { nx = cx + (dx / d) * m; nz = cz + (dz / d) * m; }
+    }
   }
-  // can't climb onto the jetty from the water, or up a step taller than a knee
+  // can't climb onto the jetty from the water, or up a step taller than a knee (a slope rises more per frame the faster you go)
+  const stepLen = Math.hypot(nx - p.pos.x, nz - p.pos.z);
   const gNew = groundAt(nx, nz);
-  if (gNew - p.pos.y > 0.55) { nx = p.pos.x; nz = p.pos.z; p.vel.x *= -0.2; p.vel.z *= -0.2; }
+  if (gNew - p.pos.y > 0.55 + stepLen * 0.8) { nx = p.pos.x; nz = p.pos.z; p.vel.x *= -0.2; p.vel.z *= -0.2; }
   p.pos.x = nx; p.pos.z = nz;
   p.pos.y += p.vel.y * dt;
   const g = groundAt(p.pos.x, p.pos.z);
   if (!swimming) {
-    if (p.pos.y <= g || (p.onGround && p.vel.y <= 0 && p.pos.y - g < 0.4)) { p.pos.y = g; p.vel.y = 0; p.onGround = true; }
+    if (p.pos.y <= g || (p.onGround && p.vel.y <= 0 && p.pos.y - g < 0.4 + stepLen * 1.2)) { p.pos.y = g; p.vel.y = 0; p.onGround = true; }
     else p.onGround = false;
   } else if (p.pos.y < g) p.pos.y = g;
   p.swim = swimming;
@@ -4724,11 +4756,11 @@ function updateWalk(dt) {
   p.ripT -= dt;
   if (depth > 0.04 && p.ripT < 0 && (sp > 0.4 || swimming)) { addRipple(p.pos.x, p.pos.z, swimming ? 0.9 : 0.6); p.ripT = swimming ? 0.7 : 0.4; }
   // camera
-  p.bob += sp * dt * 1.55;
+  p.bob += Math.min(sp, 9) * dt * 1.55; // past a sprint the stride stops quickening
   const bobY = p.onGround ? Math.sin(p.bob * 2) * 0.035 * Math.min(1, sp / 3) : 0;
   camera.position.set(p.pos.x, p.pos.y + EYE + bobY, p.pos.z);
   camera.rotation.set(p.pitch, p.yaw, Math.sin(p.bob) * 0.006 * Math.min(1, sp / 3), 'YXZ');
-  const fov = 72 + (run && sp > 5 ? 7 : 0);
+  const fov = 72 + (run && sp > 5 ? 7 + 9 * smooth(12, 60, sp) : 0);
   camera.fov = lerp(camera.fov, fov, 1 - Math.exp(-4 * dt));
   camera.updateProjectionMatrix();
   // prompts
@@ -4768,6 +4800,22 @@ function setPrompt(t) {
 /*  Orbit-mode interaction                                             */
 /* ------------------------------------------------------------------ */
 $('push').addEventListener('click', () => swing && swing.push());
+
+// Run speed: ×1 to ×10 of a normal run; remembered in this browser
+function setRunMul(v, save) {
+  runMul = clamp(+v || 1, 1, 10);
+  const el = $('runSpeed');
+  if (+el.value !== runMul) el.value = runMul;
+  $('runOut').textContent = '×' + runMul;
+  el.setAttribute('aria-valuetext', `${runMul} times, about ${Math.round(RUN_SPEED * runMul * 3.6)} km/h`);
+  if (save) try { localStorage.setItem('meadow.run', String(runMul)); } catch (err) { /* storage blocked */ }
+}
+$('runSpeed').addEventListener('input', (e) => setRunMul(e.target.value, true));
+{
+  let saved = null;
+  try { saved = localStorage.getItem('meadow.run'); } catch (err) { /* storage blocked */ }
+  setRunMul(params.get('run') || saved || 1, false);
+}
 
 /* ------------------------------------------------------------------ */
 /*  Weather panel                                                      */
