@@ -101,11 +101,12 @@ body {
 .dock .push { background: var(--ember); color: var(--ember-ink); font-weight: 600; padding-inline: 14px; }
 .dock .push:hover { background: var(--ember); filter: brightness(1.08); }
 .clock { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 4px; font-size: 0.74rem; color: var(--ink-soft); }
-/* Run speed: only shown on foot */
-.runspd { display: none; align-items: center; gap: 8px; padding: 0 6px 0 4px; font-size: 0.74rem; color: var(--ink-soft); }
+/* Small labelled sliders in the dock: fog always, run speed only on foot */
+.mini { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 4px; font-size: 0.74rem; color: var(--ink-soft); }
+.mini input { width: 84px; accent-color: var(--ember); }
+.mini output { min-width: 2.3em; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 500; }
+.runspd { display: none; }
 body.walking .runspd { display: flex; }
-.runspd input { width: 92px; accent-color: var(--ember); }
-.runspd output { min-width: 2.3em; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 500; }
 .dock .wx-btn { display: flex; align-items: center; gap: 6px; }
 .dock .wx-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .dock .wx-btn[aria-expanded="true"] { background: var(--glass-hi); box-shadow: inset 0 0 0 1px var(--edge); }
@@ -190,14 +191,16 @@ body.locked .walk-help { opacity: 0; }
 #loading h2 { margin: 0; font: italic 400 2.2rem/1 var(--f-display); }
 #loading p { margin: 10px 0 0; font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); }
 #loading .err { text-transform: none; letter-spacing: 0; max-width: 28rem; line-height: 1.5; }
-@media (max-width: 1040px) { .dock .wx-btn .lbl { display: none; } .dock .wx-btn { padding-inline: 10px; } }
+@media (max-width: 1320px) { .dock .wx-btn .lbl, .clock .lbl { display: none; } .dock .wx-btn { padding-inline: 10px; } }
 @media (max-width: 720px) {
   .hint { display: none; }
   .dock { gap: 4px 6px; }
   .dock button { padding: 9px 9px; font-size: 0.76rem; }
-  .clock input { width: 112px; }
-  .clock .lbl { display: none; }
-  .runspd input { width: 72px; }
+  .clock input { width: 96px; }
+  .clock { gap: 6px; padding: 0 2px; }
+  .mini input { width: 60px; }
+  .mini { gap: 6px; padding: 0 2px; }
+  .fogq output { display: none; }
   .wx-sliders { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   body.walking .views { display: none; }
 }
@@ -231,13 +234,15 @@ body.locked .walk-help { opacity: 0; }
     <button id="v-above" type="button" aria-pressed="false">Above</button>
   </div>
   <button id="walk" class="walk" type="button" aria-pressed="false">Walk</button>
-  <label class="runspd" for="runSpeed" title="How fast Shift, or pushing the stick all the way, makes you run">Run <input id="runSpeed" type="range" min="1" max="10" step="0.5" value="1"> <output id="runOut" for="runSpeed">×1</output></label>
+  <label class="mini runspd" for="runSpeed" title="How fast Shift, or pushing the stick all the way, makes you run">Run <input id="runSpeed" type="range" min="1" max="10" step="0.5" value="1"> <output id="runOut" for="runSpeed">×1</output></label>
   <button id="push" class="push" type="button">Push the swing</button>
   <div class="clock">
     <button id="play" class="play" type="button" aria-pressed="false" aria-label="Let the day pass"></button>
     <label for="time"><span class="lbl">Time</span> <output id="timeOut" for="time">06:37</output></label>
     <input id="time" type="range" min="0" max="23.99" step="0.01" value="6.62">
   </div>
+  <label class="mini fogq" for="fogQuick">Fog <input id="fogQuick" type="range" min="0" max="100" value="50" aria-describedby="fogNote"> <output id="fogQuickOut" for="fogQuick">50</output></label>
+  <span id="fogNote" hidden>Same as the Fog slider in the weather panel</span>
   <button id="wxBtn" class="wx-btn" type="button" aria-expanded="false" aria-controls="wxPanel" aria-label="Weather"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 15.5h8.2a3.3 3.3 0 0 0 .4-6.6A4.6 4.6 0 0 0 5.7 8.4 3.6 3.6 0 0 0 6 15.5z"/></svg><span class="lbl">Weather</span></button>
 </nav>
 <section id="wxPanel" class="wx" aria-label="Weather" hidden>
@@ -372,6 +377,8 @@ const Q = TIERS[tierIndex];
 const nA = perlin(101), nB = perlin(202), nC = perlin(303), nD = perlin(404), nE = perlin(505);
 // noises for the wider world beyond the home valley
 const nW1 = perlin(611), nW2 = perlin(722), nW3 = perlin(833), nW4 = perlin(944), nW5 = perlin(1055);
+// noises for the ground cover (heath, grazing, flower fields, stones) out in the countryside
+const nG1 = perlin(1166), nG2 = perlin(1277), nG3 = perlin(1388), nG4 = perlin(1499), nG5 = perlin(1511);
 
 // Home: the meadow around the tree, the misty valley below it and the ring of hills beyond.
 function homeHeight(x, z) {
@@ -450,39 +457,80 @@ const WL = (() => {
 })();
 LAKE.wl = WL;
 
-const LAKE_CELL = 560;
-const lakeCells = new Map();
+const LAKE_CELL = 560, POND_CELL = 300, POND_OFF = 150;
+const CAM0 = { x: -6, z: 40 }; // where the meadow view stands (CAM_HOME)
+const lakeCells = new Map(), pondCells = new Map();
+// The hero view from the meadow keeps the lakes it always had: inside its field of view (from the
+// camera's spot out to 6 km) the old, sparser rules hold.
+const HERO_DIR = (() => { const dx = -13.5 - CAM0.x, dz = 0 - CAM0.z, d = Math.hypot(dx, dz); return [dx / d, dz / d]; })();
+function inHeroView(x, z) {
+  const dx = x - CAM0.x, dz = z - CAM0.z, d = Math.hypot(dx, dz);
+  return d < 6000 && (dx * HERO_DIR[0] + dz * HERO_DIR[1]) / Math.max(d, 1) > Math.cos(THREE.MathUtils.degToRad(56));
+}
+// level enough to hold water: the ground around the outline varies by less than `tol`
+function lakeFits(L, tol, n) {
+  let lo = Infinity, hi = -Infinity;
+  for (let k = 0; k < n; k++) {
+    const [ex, ez] = lakeEdge(L, (k / n) * TAU, 1.12);
+    const h = baseHeight(ex, ez);
+    lo = Math.min(lo, h); hi = Math.max(hi, h);
+    if (hi - lo >= tol) return false;
+  }
+  L.wl = lo - 0.28;
+  return true;
+}
 function cellLake(i, j) {
   const key = (i + 40000) * 80000 + (j + 40000);
   let L = lakeCells.get(key);
   if (L !== undefined) return L;
   L = null;
   const r = mulberry32(Math.floor(hash2i(i, j, 911) * 4294967296));
-  if (r() < 0.6) {
+  const roll = r();
+  if (roll < 0.8) {
     const x = (i + 0.25 + 0.5 * r()) * LAKE_CELL, z = (j + 0.25 + 0.5 * r()) * LAKE_CELL;
     const ax = 18 + 48 * Math.pow(r(), 1.4), az = ax * (0.45 + 0.4 * r());
     const cand = makeLake(x, z, ax, az, r() * Math.PI, [r() * TAU, r() * TAU, r() * TAU], 1.7 + ax / 28);
-    if (Math.hypot(x - LAKE.x, z - LAKE.z) > 1250) {
-      // only where the ground around it is level enough to hold water
-      let lo = Infinity, hi = -Infinity;
-      for (let k = 0; k < 40; k++) {
-        const [ex, ez] = lakeEdge(cand, (k / 40) * TAU, 1.12);
-        const h = baseHeight(ex, ez);
-        lo = Math.min(lo, h); hi = Math.max(hi, h);
-      }
-      if (hi - lo < 7) { cand.wl = lo - 0.28; cand.id = key; L = cand; }
+    const dHome = Math.hypot(x - LAKE.x, z - LAKE.z), hero = inHeroView(x, z);
+    if (hero ? roll < 0.6 && dHome > 1250 && lakeFits(cand, 7, 40) : dHome > 480 && lakeFits(cand, 9, 40)) {
+      cand.id = key; L = cand;
+      // one the world had before ponds and the closer lakes came: woods made around it stay exactly as they were
+      cand.legacy = roll < 0.6 && dHome > 1250 && lakeFits(cand, 7, 40);
     }
   }
   lakeCells.set(key, L);
   return L;
 }
+// Small ponds on a finer grid of their own, where the ground is nearly flat and no lake is near.
+function cellPond(i, j) {
+  const key = (i + 40000) * 80000 + (j + 40000);
+  let P = pondCells.get(key);
+  if (P !== undefined) return P;
+  P = null;
+  const r = mulberry32(Math.floor(hash2i(i, j, 4177) * 4294967296));
+  if (r() < 0.45) {
+    const x = POND_OFF + (i + 0.25 + 0.5 * r()) * POND_CELL, z = POND_OFF + (j + 0.25 + 0.5 * r()) * POND_CELL;
+    const ax = 7 + 15 * r() * r(), az = ax * (0.55 + 0.4 * r());
+    const cand = makeLake(x, z, ax, az, r() * Math.PI, [r() * TAU, r() * TAU, r() * TAU], 0.9 + ax / 20);
+    let ok = Math.hypot(x - LAKE.x, z - LAKE.z) > 480 && !inHeroView(x, z);
+    // keep clear of the big lakes' squares, so a point is only ever in one of them
+    for (let a = -1; ok && a <= 1; a++) for (let b = -1; ok && b <= 1; b++) {
+      const L = cellLake(Math.floor(x / LAKE_CELL) + a, Math.floor(z / LAKE_CELL) + b);
+      if (L && Math.abs(x - L.x) < L.R + cand.R + 12 && Math.abs(z - L.z) < L.R + cand.R + 12) ok = false;
+    }
+    if (ok && lakeFits(cand, 3.2, 24)) { cand.id = 'p' + key; cand.pond = true; P = cand; }
+  }
+  pondCells.set(key, P);
+  return P;
+}
 // The lake whose bowl (q < 1.35) might contain this point, if any.
 function lakeAt(x, z) {
   if (Math.abs(x - LAKE.x) < 62 && Math.abs(z - LAKE.z) < 38) return LAKE;
   const L = cellLake(Math.floor(x / LAKE_CELL), Math.floor(z / LAKE_CELL));
-  return L && Math.abs(x - L.x) < L.R && Math.abs(z - L.z) < L.R ? L : null;
+  if (L && Math.abs(x - L.x) < L.R && Math.abs(z - L.z) < L.R) return L;
+  const P = cellPond(Math.floor((x - POND_OFF) / POND_CELL), Math.floor((z - POND_OFF) / POND_CELL));
+  return P && Math.abs(x - P.x) < P.R && Math.abs(z - P.z) < P.R ? P : null;
 }
-// Every lake whose centre lies within r of a point.
+// Every lake and pond whose centre lies within r of a point.
 function lakesNear(x, z, r) {
   const out = [];
   if (Math.hypot(x - LAKE.x, z - LAKE.z) < r) out.push(LAKE);
@@ -492,13 +540,20 @@ function lakesNear(x, z, r) {
     const L = cellLake(i, j);
     if (L && Math.hypot(x - L.x, z - L.z) < r) out.push(L);
   }
+  const p0 = Math.floor((x - r - POND_OFF) / POND_CELL), p1 = Math.floor((x + r - POND_OFF) / POND_CELL);
+  const q0 = Math.floor((z - r - POND_OFF) / POND_CELL), q1 = Math.floor((z + r - POND_OFF) / POND_CELL);
+  for (let i = p0; i <= p1; i++) for (let j = q0; j <= q1; j++) {
+    const P = cellPond(i, j);
+    if (P && Math.hypot(x - P.x, z - P.z) < r) out.push(P);
+  }
   return out;
 }
 
-function heightAt(x, z) {
+// (legacyOnly: as the land was before the ponds and closer lakes, for laying out the home woods)
+function heightAt(x, z, legacyOnly = false) {
   let h = baseHeight(x, z);
   const L = lakeAt(x, z);
-  if (L) {
+  if (L && !(legacyOnly && !L.home && !L.legacy)) {
     const q = lakeQOf(L, x, z);
     if (q < 1.35) {
       const bank = L.wl + 0.32 + 0.06 * nB(x * 0.21, z * 0.21);
@@ -558,7 +613,7 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.3, 14000);
 
 const TREE_BASE = heightAt(0, 0);
-const CAM_HOME = new V3(-6, heightAt(-6, 40) + 1.7, 40);
+const CAM_HOME = new V3(CAM0.x, heightAt(CAM0.x, CAM0.z) + 1.7, CAM0.z);
 // The sun sits just behind the crown, a little right of the trunk, as seen from the default viewpoint.
 const SUN_POINT = new V3(1.0, TREE_BASE + 8.3, 0);
 const sunDir = SUN_POINT.clone().sub(CAM_HOME).normalize();
@@ -1154,9 +1209,9 @@ function groundMaterial() {
     light: true,
     defines: '#define TRANS_MASK vSheen\n',
     uniforms: { uWrap: { value: 0.45 }, uTrans: { value: 0.6 }, uTransCol: { value: new THREE.Color(1.0, 0.78, 0.42) } },
-    vPars: 'varying float vSheen; attribute float aLakeY; varying float vLakeY;',
-    vBegin: 'vLakeY = aLakeY; { float dS = distance((modelMatrix * vec4(transformed, 1.0)).xyz, cameraPosition); vSheen = smoothstep(12.0, 80.0, dS) * (1.0 - smoothstep(300.0, 900.0, dS)); }',
-    fPars: 'varying float vSheen; varying float vLakeY;',
+    vPars: 'varying float vSheen; attribute float aLakeY; varying float vLakeY; attribute vec4 aCover; attribute vec4 aBloom; varying vec4 vCover; varying vec4 vBloom;',
+    vBegin: 'vLakeY = aLakeY; vCover = aCover; vBloom = aBloom; { float dS = distance((modelMatrix * vec4(transformed, 1.0)).xyz, cameraPosition); vSheen = smoothstep(12.0, 80.0, dS) * (1.0 - smoothstep(300.0, 900.0, dS)); }',
+    fPars: 'varying float vSheen; varying float vLakeY; varying vec4 vCover; varying vec4 vBloom;',
     fColor: /* glsl */`
       vec3 wp = vWorldPos;
       float camD = distance(wp, cameraPosition);
@@ -1171,6 +1226,13 @@ function groundMaterial() {
       float dry = smoothstep(0.4, 0.75, n1 + 0.2 * (1.0 - smoothstep(-70.0, 8.0, wp.z)) * (1.0 - smoothstep(300.0, 600.0, rr)));
       vec3 c = mix(lush, olive, smoothstep(0.25, 0.75, n2));
       c = mix(c, mix(straw, russet, smoothstep(0.35, 0.8, n2)), dry * 0.6);
+      // ground cover out in the countryside: heath, grazed and long grass, stony ground, woodland floor, flower fields
+      c = mix(c, mix(vec3(0.06, 0.035, 0.045), vec3(0.075, 0.05, 0.03), n2), vCover.x * 0.75);
+      c = mix(c, vec3(0.13, 0.05, 0.1), vCover.x * 0.45 * smoothstep(15.0, 60.0, camD) * smoothstep(0.2, 0.6, vnoise(wp.xz * 0.4 + 3.0))); // heather in flower, seen from afar
+      c *= mix(vec3(1.0), vCover.y > 0.0 ? vec3(1.2, 1.3, 1.05) : vec3(0.75, 0.88, 0.7), abs(vCover.y) * 0.6);
+      c = mix(c, vec3(0.1, 0.095, 0.085) * (0.7 + 0.6 * n2), vCover.z * 0.45 * smoothstep(0.35, 0.75, vnoise(wp.xz * 0.7)));
+      c = mix(c, vec3(0.035, 0.026, 0.014), vCover.w * 0.6);
+      c = mix(c, vBloom.rgb * 0.17, vBloom.w * 0.6 * smoothstep(10.0, 60.0, camD) * smoothstep(0.1, 0.55, vnoise(wp.xz * 0.5)));
       float streak = vnoise(vec2(wp.x * 0.08, wp.z * 0.5)) * vnoise(wp.xz * 0.9);
       c *= 0.8 + 0.45 * streak * smoothstep(15.0, 60.0, camD);
       c *= 1.0 + 0.7 * smoothstep(35.0, 110.0, camD) * (1.0 - smoothstep(250.0, 600.0, camD));
@@ -1239,12 +1301,15 @@ function buildTerrain() {
   }
   const NV = sk;
   const index = new THREE.BufferAttribute(new Uint16Array(idx), 1);
-  const hs = new Float32Array(NE * NE);
+  const hs = new Float32Array(NE * NE), cv1 = new Float32Array(COV);
 
   function build(level, ix, iz) {
     const size = CH.min * 2 ** level, step = size / CH.n, x0 = ix * size, z0 = iz * size;
     for (let j = 0; j < NE; j++) for (let i = 0; i < NE; i++) hs[j * NE + i] = heightAt(x0 + (i - 1) * step, z0 + (j - 1) * step);
     const pos = new Float32Array(NV * 3), nor = new Float32Array(NV * 3), lk = new Float32Array(NV);
+    const cvr = new Float32Array(NV * 4), blm = new Float32Array(NV * 4);
+    // ground cover only matters up close (further out the far farmland colours take over)
+    const covered = level <= 2 && Math.hypot(Math.abs(x0 + size / 2 - HOME_GRASS.x) + size / 2, Math.abs(z0 + size / 2 - HOME_GRASS.z) + size / 2) > 240;
     let lo = Infinity, hi = -Infinity;
     for (let j = 0; j < N1; j++) for (let i = 0; i < N1; i++) {
       const v = j * N1 + i, e = (j + 1) * NE + i + 1, h = hs[e];
@@ -1253,6 +1318,12 @@ function buildTerrain() {
       nor[v * 3] = nx / l; nor[v * 3 + 1] = ny / l; nor[v * 3 + 2] = nz / l;
       const L = lakeAt(x0 + i * step, z0 + j * step);
       lk[v] = L ? h - L.wl : 50;
+      if (covered) {
+        const x = x0 + i * step, z = z0 + j * step;
+        coverAt(x, z, h, cv1);
+        cvr[v * 4] = cv1[CV.heath]; cvr[v * 4 + 1] = cv1[CV.grazed] - cv1[CV.tall]; cvr[v * 4 + 2] = cv1[CV.stony]; cvr[v * 4 + 3] = cv1[CV.woods];
+        if (cv1[CV.bloom] > 0) { const bc = BLOOM_LIN[bloomKind(x, z)]; blm[v * 4] = bc.r; blm[v * 4 + 1] = bc.g; blm[v * 4 + 2] = bc.b; blm[v * 4 + 3] = cv1[CV.bloom]; }
+      }
       if (h < lo) lo = h;
       if (h > hi) hi = h;
     }
@@ -1262,11 +1333,14 @@ function buildTerrain() {
       pos[v * 3] = pos[t * 3]; pos[v * 3 + 1] = pos[t * 3 + 1] - drop; pos[v * 3 + 2] = pos[t * 3 + 2];
       nor[v * 3] = nor[t * 3]; nor[v * 3 + 1] = nor[t * 3 + 1]; nor[v * 3 + 2] = nor[t * 3 + 2];
       lk[v] = lk[t];
+      for (let q = 0; q < 4; q++) { cvr[v * 4 + q] = cvr[t * 4 + q]; blm[v * 4 + q] = blm[t * 4 + q]; }
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     g.setAttribute('aLakeY', new THREE.BufferAttribute(lk, 1));
+    g.setAttribute('aCover', new THREE.BufferAttribute(cvr, 4));
+    g.setAttribute('aBloom', new THREE.BufferAttribute(blm, 4));
     g.setIndex(index);
     g.boundingSphere = new THREE.Sphere(new V3(size / 2, (lo + hi) / 2, size / 2), Math.hypot(size / 2, size / 2, (hi - lo) / 2 + drop));
     const mesh = new THREE.Mesh(g, mat);
@@ -1636,7 +1710,7 @@ const HOT = [
 const grassHot = (x, z) => Math.max(...HOT.map((h) => h.w * Math.exp(-((x - h.x) ** 2 + (z - h.z) ** 2) / (2 * h.s * h.s))));
 
 const grassMaterial = () => patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), {
-  key: 'grass', light: true, defines: '#define TRANS_MASK (vT * vT * (1.0 - 0.4 * vFrost))\n',
+  key: 'grass', light: true, defines: '#define TRANS_MASK (vT * vT * (1.0 - 0.4 * vFrost) * step(vPetal, 3.5))\n',
   uniforms: { uWrap: { value: 0.55 }, uTrans: { value: 1.15 }, uTransCol: { value: new THREE.Color(1.0, 0.8, 0.4) } },
   vPars: 'attribute float aT; attribute vec3 aCol; attribute float aFrost; attribute float aPetal; varying float vT; varying vec3 vCol; varying float vFrost; varying float vPetal;',
   vBegin: /* glsl */`
@@ -1657,7 +1731,7 @@ const grassMaterial = () => patch(new THREE.MeshLambertMaterial({ side: THREE.Do
         vec4 pu = uPush[i];
         vec2 dv = ip.xz - pu.xz;
         float dd = length(dv);
-        float k = (1.0 - smoothstep(pu.w * 0.25, pu.w, dd)) * step(abs(ip.y - pu.y), 1.6) * step(0.001, pu.w);
+        float k = (1.0 - smoothstep(pu.w * 0.25, pu.w, dd)) * step(abs(ip.y - pu.y), 1.6) * step(0.001, pu.w) * step(aPetal, 3.5);
         vec2 dir = dd > 1e-3 ? dv / dd : vec2(1.0, 0.0);
         off.xz += dir * k * bh * 0.95;
         off.y -= k * bh * 0.5;
@@ -1667,7 +1741,7 @@ const grassMaterial = () => patch(new THREE.MeshLambertMaterial({ side: THREE.Do
   fPars: 'varying float vT; varying vec3 vCol; varying float vFrost; varying float vPetal;',
   fColor: /* glsl */`
     vec3 base = vCol;
-    if (vPetal > 0.5) base = vPetal < 1.5 ? vec3(0.07, 0.13, 0.03) : vPetal < 2.5 ? vCol : vec3(0.8, 0.52, 0.04);
+    if (vPetal > 0.5) base = vPetal < 1.5 ? vec3(0.07, 0.13, 0.03) : vPetal < 2.5 || vPetal > 3.5 ? vCol : vec3(0.8, 0.52, 0.04);
     vec3 gc = base * (vPetal > 1.5 ? 1.0 : mix(0.28, 1.0, smoothstep(0.0, 0.75, vT)));
     gc = mix(gc, vec3(0.46, 0.53, 0.58), vFrost * smoothstep(0.35, 1.0, vT) * 0.75);
     gc *= mix(1.0, 0.8, uWet);
@@ -1676,11 +1750,13 @@ const grassMaterial = () => patch(new THREE.MeshLambertMaterial({ side: THREE.Do
     float faceDirection = 1.0;
     vec3 normal = normalize(vNormal);
     vec3 sunV = normalize((viewMatrix * vec4(uLightDir, 0.0)).xyz);
-    if (dot(normal, sunV) < 0.0) normal = -normal;
-    vec3 upV = (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
-    normal = normalize(normal * 0.6 + upV * 0.75);
+    if (vPetal < 3.5) { // blades and petals: lit like a soft layer; stones keep their own normals
+      if (dot(normal, sunV) < 0.0) normal = -normal;
+      vec3 upV = (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
+      normal = normalize(normal * 0.6 + upV * 0.75);
+    }
     vec3 nonPerturbedNormal = normal;`,
-  fAO: CANOPY_AO + '\nreflectedLight.indirectDiffuse *= mix(0.4, 1.0, vT);',
+  fAO: CANOPY_AO + '\nreflectedLight.indirectDiffuse *= mix(mix(0.4, 1.0, vT), 0.75, step(3.5, vPetal));',
 });
 
 // A flower: a thin stem with a flat ring of petals and a raised centre (aPetal marks the parts).
@@ -1869,8 +1945,12 @@ function buildGrass(nearCount, farCount) {
 /* ------------------------------------------------------------------ */
 const GCOL = (() => {
   const c = (r, g, b) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
-  return { lush: c(0.22, 0.34, 0.12), olive: c(0.38, 0.41, 0.16), straw: c(0.66, 0.52, 0.28), russet: c(0.58, 0.36, 0.17), reed: c(0.34, 0.42, 0.17), brown: c(0.27, 0.16, 0.08) };
+  return { lush: c(0.22, 0.34, 0.12), olive: c(0.38, 0.41, 0.16), straw: c(0.66, 0.52, 0.28), russet: c(0.58, 0.36, 0.17), reed: c(0.34, 0.42, 0.17), brown: c(0.27, 0.16, 0.08),
+    fresh: c(0.3, 0.46, 0.13), deep: c(0.17, 0.3, 0.09), fern: c(0.17, 0.31, 0.08), bracken: c(0.4, 0.27, 0.12), umbel: c(0.93, 0.93, 0.86),
+    stone: c(0.46, 0.45, 0.42), stoneWarm: c(0.55, 0.49, 0.4), lichen: c(0.62, 0.6, 0.38) };
 })();
+// heather: purple flowering tips, brown wiry stems, a dull green between
+const HEATH = [[0.5, 0.27, 0.43], [0.36, 0.26, 0.17], [0.3, 0.32, 0.16]].map(([r, g, b]) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace));
 const WILDFLOWERS = [
   { c: [0.93, 0.92, 0.86], w: 0.36 }, { c: [0.96, 0.76, 0.12], w: 0.3 }, { c: [0.72, 0.42, 0.66], w: 0.16 },
   { c: [0.32, 0.46, 0.92], w: 0.1 }, { c: [0.86, 0.3, 0.34], w: 0.08 },
@@ -1885,6 +1965,106 @@ function grassTint(x, z, rnd, out, tmp) {
   tmp.copy(GCOL.straw).lerp(GCOL.russet, rnd());
   out.lerp(tmp, dry * 0.8);
   return 0.82 + rnd() * 0.32;
+}
+
+// Ground cover out in the countryside, as weights in o[k..k+6]: [away from home, heath, grazed, tall,
+// flower field, stony, woods]. Everything is 0 around the home meadow, so it stays as it always was.
+const COV = 7;
+const CV = { a: 0, heath: 1, grazed: 2, tall: 3, bloom: 4, stony: 5, woods: 6 };
+function coverAt(x, z, h, o, k = 0) {
+  const a = smooth(240, 420, Math.hypot(x - HOME_GRASS.x, z - HOME_GRASS.z));
+  o.fill(0, k, k + COV);
+  if (a <= 0) return o;
+  const woods = smooth(0.3, 0.8, woodsMask(x, z) * smooth(300, 750, Math.hypot(x - HOME_C.x, z - HOME_C.z)));
+  const heath = a * smooth(0.12, 0.32, 0.8 * nG1(x * 0.0028 + 1.7, z * 0.0028 - 4.2) + 0.3 * smooth(50, 180, h) - 0.12) * (1 - woods);
+  const g = nG4(x * 0.0055 + 1.1, z * 0.0055 + 7.7), open = (1 - heath) * (1 - woods);
+  o[k] = a; o[k + 1] = heath; o[k + 6] = a * woods;
+  o[k + 2] = a * smooth(0.1, 0.28, g) * open;
+  o[k + 3] = a * smooth(0.1, 0.28, -g) * open;
+  o[k + 4] = a * smooth(0.16, 0.36, nG2(x * 0.0085 + 5.3, z * 0.0085 - 3.1)) * open;
+  o[k + 5] = a * smooth(0.2, 0.42, 0.8 * nG5(x * 0.016 + 2.9, z * 0.016 - 6.4) + 0.25 * smooth(80, 220, h) + 0.15 * heath) * (1 - woods);
+  return o;
+}
+// Flower fields: one kind of flower rules each patch, in the order they grow beside each other.
+const BLOOMS = [
+  { c: [0.97, 0.78, 0.1], n: 'buttercup' }, { c: [0.95, 0.94, 0.88], n: 'oxeye daisy' }, { c: [0.88, 0.13, 0.07], n: 'poppy' },
+  { c: [0.3, 0.45, 0.95], n: 'cornflower' }, { c: [0.84, 0.4, 0.68], n: 'red clover' },
+];
+const bloomKind = (x, z, jit = 0) => clamp(Math.floor((nG3(x * 0.0045 - 2.2, z * 0.0045 + 8.1) + 0.42 + jit) / 0.84 * BLOOMS.length), 0, BLOOMS.length - 1);
+const BLOOM_LIN = BLOOMS.map((b) => new THREE.Color().setRGB(b.c[0], b.c[1], b.c[2], THREE.SRGBColorSpace));
+
+// Fern: arching fronds round a crown, each a tapering strip with a toothed edge for the leaflets.
+function fernGeo(rnd) {
+  const pos = [], nor = [], tt = [], idx = [];
+  const F = 9, S = 18;
+  for (let f = 0; f < F; f++) {
+    const a = (f / F) * TAU + (rnd() - 0.5) * 0.5, L = 0.8 + rnd() * 0.3, rise = 0.62 + rnd() * 0.2;
+    const dx = Math.cos(a), dz = Math.sin(a), sx = -dz, sz = dx;
+    const v0 = pos.length / 3;
+    for (let s = 0; s <= S; s++) {
+      const t = s / S, out = L * t * 0.88, y = L * rise * Math.sin(t * Math.PI * 0.78) - 0.12 * t * t;
+      const w = 0.1 * Math.pow(Math.sin(Math.PI * Math.min(1, 0.12 + t)), 0.8) * (s % 2 ? 1 : 0.3) * (t > 0.05 ? 1 : 0.2);
+      const cx = dx * out, cz = dz * out;
+      pos.push(cx - sx * w, y + 0.03 * w, cz - sz * w, cx, y, cz, cx + sx * w, y + 0.03 * w, cz + sz * w);
+      for (let q = 0; q < 3; q++) { nor.push(-dx * 0.3, 1, -dz * 0.3); tt.push(0.3 + 0.7 * t); }
+      if (s < S) {
+        const b = v0 + s * 3;
+        idx.push(b, b + 1, b + 3, b + 1, b + 4, b + 3, b + 1, b + 2, b + 4, b + 2, b + 5, b + 4);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('aT', new THREE.Float32BufferAttribute(tt, 1));
+  g.setIndex(idx);
+  return withPetal(g);
+}
+// Cow parsley: a tall stem, rays from its top and a flat lacy head of small white umbels.
+function umbelGeo(rnd) {
+  const pos = [], nor = [], tt = [], pt = [], idx = [];
+  const quad = (x0, y0, z0, x1, y1, z1, w, t0, t1) => {
+    const v = pos.length / 3, l = Math.hypot(x1 - x0, z1 - z0) || 1, px = -(z1 - z0) / l * w, pz = (x1 - x0) / l * w;
+    const ox = l > 1e-3 ? px : w, oz = l > 1e-3 ? pz : 0;
+    pos.push(x0 - ox, y0, z0 - oz, x0 + ox, y0, z0 + oz, x1 - ox, y1, z1 - oz, x1 + ox, y1, z1 + oz);
+    for (let q = 0; q < 4; q++) { nor.push(0, 0, 1); pt.push(1); }
+    tt.push(t0, t0, t1, t1);
+    idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
+  };
+  quad(0, 0, 0, 0.02, 0.55, 0, 0.012, 0, 0.55);
+  quad(0.02, 0.55, 0, 0.03, 1, 0, 0.009, 0.55, 0.95);
+  const n = 7;
+  for (let u = 0; u < n; u++) {
+    const a = (u / n) * TAU + (rnd() - 0.5) * 0.5, r = 0.07 + rnd() * 0.05, x = 0.03 + Math.cos(a) * r, z = Math.sin(a) * r, y = 1.05 + rnd() * 0.03 - r * 0.25;
+    quad(0.03, 1, 0, x, y, z, 0.004, 0.95, 1);
+    const c0 = pos.length / 3, rr = 0.03 + rnd() * 0.012, m = 7;
+    pos.push(x, y + 0.016, z); nor.push(0, 1, 0); tt.push(1); pt.push(2);
+    for (let q = 0; q <= m; q++) { const b = (q / m) * TAU; pos.push(x + Math.cos(b) * rr, y, z + Math.sin(b) * rr); nor.push(0, 1, 0); tt.push(1); pt.push(2); }
+    for (let q = 0; q < m; q++) idx.push(c0, c0 + 2 + q, c0 + 1 + q);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('aT', new THREE.Float32BufferAttribute(tt, 1));
+  g.setAttribute('aPetal', new THREE.Float32BufferAttribute(pt, 1));
+  g.setIndex(idx);
+  return g;
+}
+// A field stone: a lumpy, flattened ball. aPetal 4 tells the grass shader it is solid (no sway, true normals).
+function stoneGeo() {
+  const g = new THREE.IcosahedronGeometry(1, 1);
+  g.deleteAttribute('uv');
+  const p = g.attributes.position, rs = mulberry32(919);
+  const bump = new Map();
+  for (let i = 0; i < p.count; i++) {
+    const key = p.getX(i).toFixed(3) + p.getY(i).toFixed(3) + p.getZ(i).toFixed(3);
+    if (!bump.has(key)) bump.set(key, 0.8 + rs() * 0.35);
+    const b = bump.get(key);
+    p.setXYZ(i, p.getX(i) * b * 1.1, p.getY(i) * b * 0.55, p.getZ(i) * b * 0.85);
+  }
+  g.computeVertexNormals();
+  g.setAttribute('aT', new THREE.Float32BufferAttribute(new Float32Array(p.count), 1));
+  return withPetal(g, 4);
 }
 
 function buildGrassTiles() {
@@ -1906,9 +2086,14 @@ function buildGrassTiles() {
     flower: { base: flowerGeo(g0, 6), cap: 0 },
     reed: { base: reedBase, cap: 0 },
     head: { base: cattailGeo(), cap: 0 },
+    fern: { base: fernGeo(g0), cap: 0 },
+    umbel: { base: umbelGeo(g0), cap: 0 },
+    stone: { base: stoneGeo(), cap: 0 },
   };
   for (const K of Object.values(KINDS)) { K.cap = Math.ceil(K.density * K.tile * K.tile * 1.02) + 4; K.tiles = new Map(); K.pool = []; K.ci = 1e9; K.cj = 1e9; K.group = new THREE.Group(); group.add(K.group); }
-  AUX.flower.cap = Math.ceil(KINDS.mid.tile ** 2 * 0.3); AUX.reed.cap = Math.ceil(KINDS.mid.tile ** 2 * 1.2); AUX.head.cap = Math.ceil(AUX.reed.cap / 2);
+  const MT2 = KINDS.mid.tile ** 2, GM = Q.gm / 3;
+  AUX.flower.cap = Math.ceil(MT2 * (0.3 + 2.8 * GM)); AUX.fern.cap = Math.ceil(MT2 * 0.3 * GM) + 2; AUX.umbel.cap = Math.ceil(MT2 * 0.6 * GM) + 2; AUX.stone.cap = Math.ceil(MT2 * 0.5) + 2;
+  AUX.reed.cap = Math.ceil(KINDS.mid.tile ** 2 * 1.2); AUX.head.cap = Math.ceil(AUX.reed.cap / 2);
   for (const A of Object.values(AUX)) A.pool = [];
 
   function take(P) {
@@ -1945,6 +2130,24 @@ function buildGrassTiles() {
     return mesh;
   }
 
+  // Cover weights at a tile's four corners (null when the tile is all home meadow), then blended inside it.
+  function tileCover(x0, z0, T) {
+    const o = new Float32Array(4 * COV);
+    let any = false;
+    for (let q = 0; q < 4; q++) {
+      const x = x0 + (q & 1) * T, z = z0 + (q >> 1) * T;
+      coverAt(x, z, heightAt(x, z), o, q * COV);
+      if (o[q * COV] > 0) any = true;
+    }
+    return any ? o : null;
+  }
+  const cw = new Float32Array(COV);
+  function covAt(o, x0, z0, T, x, z) {
+    const fx = clamp((x - x0) / T, 0, 1), fz = clamp((z - z0) / T, 0, 1);
+    for (let q = 0; q < COV; q++) cw[q] = lerp(lerp(o[q], o[COV + q], fx), lerp(o[2 * COV + q], o[3 * COV + q], fx), fz);
+    return cw;
+  }
+
   // Fill one tile. Near home the hand-sown meadow already has grass, so tiles thin out there.
   function fill(name, K, i, j) {
     const T = K.tile, x0 = i * T, z0 = j * T;
@@ -1962,6 +2165,8 @@ function buildGrassTiles() {
       if (!mid) return u >= grassHot(x, z);
       return u < Math.min(smooth(46, 62, Math.hypot(x - HOME_GRASS.x, z - HOME_GRASS.z)), smooth(1.25, 1.8, lakeQ(x, z))) && !onJetty(x, z, 0.4);
     };
+    // Ground cover zones, from the tile's corners. Their own random stream keeps the grass draws as they were.
+    const cov = tileCover(x0, z0, T), r2 = cov ? mulberry32(Math.floor(hash2i(i, j, K.seed + 77) * 4294967296)) : null;
     for (let t = 0; t < n; t++) {
       const x = x0 + r() * T, z = z0 + r() * T, u = r();
       if (!homeKeep(x, z, u)) continue;
@@ -1970,7 +2175,18 @@ function buildGrassTiles() {
       const tr = Math.abs(x) < 200 && Math.abs(z) < 200 ? trackMask(x, z) : 0;
       if (r() < tr * 0.6) continue;
       const v = grassTint(x, z, r, c, c2);
-      put(mesh, x, h - 0.03, z, lerp(K.size[0], K.size[1], r()) * (1 - 0.5 * tr), r, c, v, frostAt(x, z) * (0.5 + 0.5 * r()) * (1 - tr * 0.8));
+      let size = lerp(K.size[0], K.size[1], r()) * (1 - 0.5 * tr);
+      const frost = frostAt(x, z) * (0.5 + 0.5 * r()) * (1 - tr * 0.8);
+      if (cov) {
+        const w = covAt(cov, x0, z0, T, x, z);
+        if (r2() < 0.6 * w[CV.woods] + 0.3 * w[CV.stony]) { r(); r(); r(); continue; } // thinner under trees and among stones
+        if (w[CV.heath] > 0) { c2.copy(HEATH[0]).lerp(HEATH[1 + (r2() < 0.45 ? 1 : 0)], r2()); c.lerp(c2, w[CV.heath] * 0.85); }
+        c.lerp(GCOL.fresh, w[CV.grazed] * 0.5).lerp(GCOL.deep, w[CV.tall] * 0.35);
+        if (r2() < 0.3 * w[CV.tall]) c.lerp(GCOL.straw, 0.55); // seeding heads in the long grass
+        c.multiplyScalar(1 - 0.25 * w[CV.woods]);
+        size *= (1 - 0.5 * w[CV.grazed]) * (1 + 0.55 * w[CV.tall]) * (1 - 0.3 * w[CV.heath]) * (1 - 0.3 * w[CV.stony]);
+      }
+      put(mesh, x, h - 0.03, z, size, r, c, v, frost);
       lo = Math.min(lo, h); hi = Math.max(hi, h);
     }
     if (flowers) {
@@ -2000,7 +2216,68 @@ function buildGrassTiles() {
         lo = Math.min(lo, y); hi = Math.max(hi, y + 2.2);
       }
     }
-    for (const [P, ms] of [[K, mesh], [AUX.flower, flowers], [AUX.reed, reeds], [AUX.head, heads]]) {
+    let ferns = null, umbels = null, stones = null;
+    if (cov && mid) {
+      const top = (q) => Math.max(cov[q], cov[COV + q], cov[2 * COV + q], cov[3 * COV + q]);
+      const ground = (x, z) => { const h = heightAt(x, z), L = lakeAt(x, z); return L && L.wl - h > -0.12 ? null : h; };
+      // flower fields: one flower rules each patch, with a few of the others mixed in
+      const mb = top(CV.bloom);
+      for (let t = 0, nb = Math.round(T * T * 2.8 * GM * mb); t < nb; t++) {
+        const x = x0 + r2() * T, z = z0 + r2() * T, w = covAt(cov, x0, z0, T, x, z), k = r2(), jit = (r2() - 0.5) * 0.12, pick = r2();
+        if (k > w[CV.bloom] || flowers.count >= AUX.flower.cap) continue;
+        const h = ground(x, z);
+        if (h === null) continue;
+        if (pick < 0.84) c.copy(BLOOM_LIN[bloomKind(x, z, jit)]); else { const f = WILDFLOWERS[Math.floor(r2() * WILDFLOWERS.length)]; c.setRGB(f.c[0], f.c[1], f.c[2], THREE.SRGBColorSpace); }
+        put(flowers, x, h - 0.03, z, lerp(0.34, 0.56, r2()) * (1 + 0.3 * w[CV.tall]), r2, c, 0.85 + r2() * 0.2, 0);
+      }
+      // ferns in and around the woods, bracken on the heath
+      const mf = Math.max(top(CV.woods), 0.4 * top(CV.heath));
+      if (mf > 0.02) {
+        ferns = take(AUX.fern);
+        for (let t = 0, nf = Math.round(T * T * 0.3 * GM * mf); t < nf; t++) {
+          const x = x0 + r2() * T, z = z0 + r2() * T, w = covAt(cov, x0, z0, T, x, z), k = r2(), tone = r2();
+          if (k > Math.max(w[CV.woods], 0.4 * w[CV.heath]) || ferns.count >= AUX.fern.cap) continue;
+          const h = ground(x, z);
+          if (h === null) continue;
+          c.copy(GCOL.fern).lerp(GCOL.bracken, w[CV.heath] * (0.3 + 0.5 * tone));
+          put(ferns, x, h - 0.05, z, lerp(0.75, 1.35, r2()), r2, c, 0.7 + r2() * 0.3, 0);
+          hi = Math.max(hi, h + 1.2);
+        }
+      }
+      // cow parsley along hedges, field margins and the edges of woods
+      umbels = take(AUX.umbel);
+      for (let t = 0, nu = Math.round(T * T * 0.6 * GM); t < nu; t++) {
+        const x = x0 + r2() * T, z = z0 + r2() * T, k = r2();
+        const w = covAt(cov, x0, z0, T, x, z), edgeW = w[CV.woods] * (1 - w[CV.woods]) * 2.2;
+        if (k > w[CV.a] * (0.06 * w[CV.tall] + edgeW)) {
+          if (k > w[CV.a] * 0.9) continue;
+          const fe = fieldEdge(x, z);
+          if (k > w[CV.a] * smooth(3.6, 1.4, fe.d) * (fe.hedge ? 0.9 : 0.45) * (1 - w[CV.heath])) continue;
+        }
+        if (umbels.count >= AUX.umbel.cap) continue;
+        const h = ground(x, z);
+        if (h === null) continue;
+        c.copy(GCOL.umbel);
+        put(umbels, x, h - 0.03, z, lerp(0.8, 1.3, r2()), r2, c, 0.85 + r2() * 0.2, 0);
+        hi = Math.max(hi, h + 1.4);
+      }
+      // stones in stony ground: mostly pebbles, now and then a rock
+      const ms = top(CV.stony);
+      if (ms > 0.02) {
+        stones = take(AUX.stone);
+        for (let t = 0, ns = Math.round(T * T * 0.5 * ms); t < ns; t++) {
+          const x = x0 + r2() * T, z = z0 + r2() * T, w = covAt(cov, x0, z0, T, x, z), k = r2(), big = r2() < 0.05, tone = r2(), moss = r2();
+          if (k > w[CV.stony] || stones.count >= AUX.stone.cap) continue;
+          const h = ground(x, z);
+          if (h === null) continue;
+          const sz = big ? lerp(0.3, 0.65, r2()) : lerp(0.05, 0.17, r2());
+          c.copy(GCOL.stone).lerp(GCOL.stoneWarm, tone);
+          if (moss < 0.25) c.lerp(GCOL.lichen, 0.35);
+          put(stones, x, h - sz * 0.3, z, sz, r2, c, 0.75 + r2() * 0.4, 0);
+        }
+      }
+    }
+    for (const [P, ms] of [[K, mesh], [AUX.flower, flowers], [AUX.reed, reeds], [AUX.head, heads], [AUX.fern, ferns], [AUX.umbel, umbels], [AUX.stone, stones]]) {
       if (!ms) continue;
       if (finish(ms, x0, z0, T, lo, hi, K.group)) rec.meshes.push([P, ms]); else P.pool.push(ms);
     }
@@ -2164,7 +2441,8 @@ function homeWoods() {
   const pick = () => { const r = rnd(); return r < 0.55 ? 'broad' : r < 0.85 ? 'oval' : 'poplar'; };
   const add = (kind, x, z, s, minR = 95) => {
     if (Math.hypot(x, z) < minR) return;
-    lists[kind].push({ x, z, s, y: heightAt(x, z) });
+    const y = heightAt(x, z), L = lakeAt(x, z);
+    lists[kind].push({ x, z, s, y, wet: !!L && !L.home && !L.legacy && L.wl - y > -0.5 });
   };
   // Hedgerows where the meadow falls away: march outward until the ground has dropped a few metres.
   const edge = (deg, drop, jitter) => {
@@ -2172,7 +2450,7 @@ function homeWoods() {
     const dx = Math.sin(a), dz = -Math.cos(a);
     for (let d = 90; d < 900; d += 4) {
       const x = CAM_HOME.x + dx * d, z = CAM_HOME.z + dz * d;
-      if (heightAt(x, z) < TREE_BASE - drop) return [x + R(-jitter, jitter), z + R(-jitter, jitter)];
+      if (heightAt(x, z, true) < TREE_BASE - drop) return [x + R(-jitter, jitter), z + R(-jitter, jitter)];
     }
     return null;
   };
@@ -2201,8 +2479,9 @@ function homeWoods() {
   }
   const out = [];
   for (const [kind, list] of Object.entries(lists)) list.forEach((sp) => {
-    const rot = R(0, TAU), w = sp.s * R(0.8, 1.25), sz = w * R(0.85, 1.15), t = R(0.75, 1.3);
-    out.push({ kind, x: sp.x, y: sp.y - 0.4, z: sp.z, rot, sx: w, sy: sp.s, sz, col: [t * R(0.9, 1.25), t, t * R(0.75, 1.0)], s: sp.s, home: true, rank: 0 });
+    const rot = R(0, TAU), w = sp.s * R(0.8, 1.25), sz = w * R(0.85, 1.15), t = R(0.75, 1.3), col = [t * R(0.9, 1.25), t, t * R(0.75, 1.0)];
+    if (sp.wet) return; // drawn all the same, so every other tree keeps its looks
+    out.push({ kind, x: sp.x, y: sp.y - 0.4, z: sp.z, rot, sx: w, sy: sp.s, sz, col, s: sp.s, home: true, rank: 0 });
   });
   for (const [i, sp] of [{ x: -15, z: -46, s: 3.6 }, { x: 24, z: -78, s: 4.2 }, { x: -38, z: -20, s: 2.6 }, { x: 31, z: 52, s: 3.0 }].entries())
     out.push({ kind: 'shrub', x: sp.x, y: heightAt(sp.x, sp.z) - 0.3, z: sp.z, rot: i * 1.7, sx: sp.s * 1.4, sy: sp.s, sz: sp.s * 1.3, col: [1, 1, 1], s: sp.s, home: true, rank: 0 });
@@ -2237,18 +2516,24 @@ function makeForestTile(i, j) {
   const x0 = i * FT, z0 = j * FT, trees = [], coll = [], shrubs = [];
   // the countryside starts just past the home meadow and its hand-placed woods
   const away = (x, z) => smooth(300, 750, Math.hypot(x - HOME_C.x, z - HOME_C.z));
-  const dry = (x, z, h) => { const L = lakeAt(x, z); return !L || L.wl - h < -0.6; };
+  // Trees are kept out of water. For the lakes the world always had, a wet spot is skipped before its
+  // remaining draws (as it always was); for newer lakes and ponds the draws are made and the tree then
+  // dropped, so the rest of the tile comes out exactly as before.
+  const wetAt = (x, z, h) => { const L = lakeAt(x, z); return !L || L.wl - h < -0.6 ? 0 : L.home || L.legacy ? 1 : 2; };
+  let skip = false;
+  const put = (t) => { if (!skip) trees.push(t); };
   const tint = (k) => { const t = lerp(0.75, 1.3, r()); return [t * lerp(0.9, 1.25, r()) * k, t, t * lerp(0.75, 1.0, r())]; };
   const G = 23, cell = FT / G;
   for (let gx = 0; gx < G; gx++) for (let gz = 0; gz < G; gz++) {
     const x = x0 + (gx + r()) * cell, z = z0 + (gz + r()) * cell, keep = r(), rank = r();
     const w = woodsMask(x, z) * away(x, z);
     if (keep >= w) continue;
-    const h = heightAt(x, z);
-    if (!dry(x, z, h)) continue;
+    const h = heightAt(x, z), wet = wetAt(x, z, h);
+    if (wet === 1) continue;
+    skip = wet === 2;
     const k = r(), kind = k < 0.55 ? 'broad' : k < 0.85 ? 'oval' : 'poplar';
     const sc = kind === 'poplar' ? lerp(11, 17, r()) : lerp(9, 17, r()), wd = sc * lerp(0.8, 1.25, r());
-    trees.push({ kind, x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
+    put({ kind, x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
   }
   // hedgerows along field borders
   const HS = 6, HG = FT / HS;
@@ -2256,38 +2541,43 @@ function makeForestTile(i, j) {
     const x = x0 + (gx + r()) * HS, z = z0 + (gz + r()) * HS, keep = r(), rank = r(), pick = r();
     const fe = fieldEdge(x, z);
     if (!fe.hedge || fe.d > 2.2 || keep > 0.85 * away(x, z) || woodsMask(x, z) > 0.4) continue;
-    const h = heightAt(x, z);
-    if (!dry(x, z, h)) continue;
+    const h = heightAt(x, z), wet = wetAt(x, z, h);
+    if (wet === 1) continue;
+    skip = wet === 2;
     if (pick < 0.1) {
       const sc = lerp(9, 15, r()), wd = sc * lerp(0.85, 1.2, r()), kind = r() < 0.6 ? 'broad' : 'oval';
-      trees.push({ kind, x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
+      put({ kind, x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
     } else {
       const sc = lerp(2.2, 3.8, r());
-      trees.push({ kind: 'shrub', x, y: h - 0.3, z, rot: r() * TAU, sx: sc * 1.5, sy: sc, sz: sc * 1.3, col: tint(1.05), s: sc, rank });
+      put({ kind: 'shrub', x, y: h - 0.3, z, rot: r() * TAU, sx: sc * 1.5, sy: sc, sz: sc * 1.3, col: tint(1.05), s: sc, rank });
     }
   }
   // boulders, most of them on slopes and high ground
   for (let k = 0; k < 40; k++) {
     const x = x0 + r() * FT, z = z0 + r() * FT, rank = r(), u = r();
     const h = heightAt(x, z), slope = Math.hypot(heightAt(x + 2, z) - heightAt(x - 2, z), heightAt(x, z + 2) - heightAt(x, z - 2)) / 4;
-    if (u > (0.12 + 0.8 * smooth(0.12, 0.45, slope) + 0.3 * smooth(25, 90, h)) * away(x, z) || !dry(x, z, h)) continue;
+    const wet = wetAt(x, z, h);
+    if (u > (0.12 + 0.8 * smooth(0.12, 0.45, slope) + 0.3 * smooth(25, 90, h)) * away(x, z) || wet === 1) continue;
+    skip = wet === 2;
     const sc = lerp(0.35, 1.0, r() ** 2) * (1.2 + 1.6 * smooth(0.12, 0.5, slope)), g = lerp(0.8, 1.15, r());
-    trees.push({ kind: 'rock', x, y: h - 0.22 * sc, z, rot: r() * TAU, sx: sc * lerp(0.9, 1.4, r()), sy: sc * lerp(0.5, 0.85, r()), sz: sc, col: [g, g * lerp(0.97, 1.02, r()), g * lerp(0.92, 1.0, r())], s: sc, rank });
+    put({ kind: 'rock', x, y: h - 0.22 * sc, z, rot: r() * TAU, sx: sc * lerp(0.9, 1.4, r()), sy: sc * lerp(0.5, 0.85, r()), sz: sc, col: [g, g * lerp(0.97, 1.02, r()), g * lerp(0.92, 1.0, r())], s: sc, rank });
   }
   // lone trees and shrubs out in the open
   for (let k = 0; k < 40; k++) {
     const x = x0 + r() * FT, z = z0 + r() * FT, what = r(), rank = r();
     if (woodsMask(x, z) > 0.3 || r() > away(x, z)) continue;
-    const h = heightAt(x, z);
-    if (!dry(x, z, h)) continue;
+    const h = heightAt(x, z), wet = wetAt(x, z, h);
+    if (wet === 1) continue;
+    skip = wet === 2;
     if (what < 0.35) {
       const sc = lerp(10, 17, r()), wd = sc * lerp(0.9, 1.3, r());
-      trees.push({ kind: 'broad', x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
+      put({ kind: 'broad', x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
     } else {
       const sc = lerp(1.8, 4.2, r());
-      trees.push({ kind: 'shrub', x, y: h - 0.3, z, rot: r() * TAU, sx: sc * 1.4, sy: sc, sz: sc * 1.3, col: tint(1.05), s: sc, rank });
+      put({ kind: 'shrub', x, y: h - 0.3, z, rot: r() * TAU, sx: sc * 1.4, sy: sc, sz: sc * 1.3, col: tint(1.05), s: sc, rank });
     }
   }
+  skip = false;
   const home = homeForest.get(ftKey(i, j));
   if (home) trees.push(...home);
   for (const t of trees) {
@@ -3809,6 +4099,177 @@ function buildBirds() {
   return { mesh, update, follow };
 }
 
+// More birds, all in one instanced mesh: buzzards circling on thermals by day, skeins of geese passing
+// over morning and evening, small songbirds flitting low around you in short bounding hops, and on
+// evenings a starling murmuration over the fields. Each bird's wingbeat (rate, depth, phase, and how far
+// the wings are folded) is an instance attribute, so the shader can flap, glide or tuck them.
+function buildSkyBirds() {
+  const g = new THREE.BufferGeometry();
+  const P = [], W = [];
+  const tri = (a, b, c, wa, wb, wc) => { P.push(...a, ...b, ...c); W.push(wa, wb, wc); };
+  for (const sd of [-1, 1]) {
+    const rf = [0, 0, 0.12], rb = [0, 0, -0.1], mf = [0.5 * sd, 0, 0.07], mb = [0.5 * sd, 0, -0.13], tip = [1.0 * sd, 0, -0.1];
+    tri(rf, rb, mb, 0, 0, 0.5); tri(rf, mb, mf, 0, 0.5, 0.5); tri(mf, mb, tip, 0.5, 0.5, 1);
+  }
+  tri([0, 0, 0.34], [-0.07, 0, 0], [0, 0, -0.24], 0, 0, 0); tri([0, 0, 0.34], [0, 0, -0.24], [0.07, 0, 0], 0, 0, 0);
+  tri([0, 0, -0.18], [-0.11, 0, -0.44], [0.11, 0, -0.44], 0, 0, 0);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(P.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+  g.setAttribute('aWing', new THREE.Float32BufferAttribute(W, 1));
+  const N = 3 + 13 + 10 + 400;
+  const flapA = new THREE.InstancedBufferAttribute(new Float32Array(N * 4), 4);
+  flapA.setUsage(THREE.DynamicDrawUsage);
+  g.setAttribute('aFlap', flapA);
+  const mat = patch(new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }), {
+    key: 'skybirds',
+    vPars: 'attribute float aWing; attribute vec4 aFlap;',
+    vBegin: `float fl = sin(uTime * aFlap.x + aFlap.z);
+      transformed.x *= 1.0 - 0.72 * aFlap.w * aWing;
+      transformed.y += aWing * (fl * aFlap.y + 0.1 * (1.0 - aFlap.w));`,
+  });
+  const mesh = new THREE.InstancedMesh(g, mat, N);
+  mesh.frustumCulled = false;
+  const rnd = mulberry32(4242), R = (a, b) => a + (b - a) * rnd();
+  const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e3 = new THREE.Euler(0, 0, 0, 'YXZ'), sv = new V3(), pos = new V3();
+  const col = new THREE.Color();
+  const setFlap = (i, rate, amp, ph, fold) => { const a = flapA.array; a[i * 4] = rate; a[i * 4 + 1] = amp; a[i * 4 + 2] = ph; a[i * 4 + 3] = fold; };
+  const put = (i, x, y, z, yaw, pitch, roll, scale) => {
+    e3.set(-pitch, yaw, roll);
+    mesh.setMatrixAt(i, m.compose(pos.set(x, y, z), q.setFromEuler(e3), sv.set(scale, scale, scale)));
+  };
+  const hide = (i) => mesh.setMatrixAt(i, ZERO);
+  const landOK = (x, z) => waterDepth(x, z) < -0.2;
+
+  // --- buzzards: slots 0..2
+  const RAP = [0, 1, 2].map((i) => ({ i, cx: 0, cz: 0, r: R(28, 60), a: R(0, TAU), h: R(70, 130), dir: rnd() < 0.5 ? -1 : 1, flapT: R(4, 16), set: false }));
+  // --- geese: slots 3..15, one skein at a time
+  const G0 = 3, GN = 13;
+  const geese = { on: false, wait: R(45, 90), x: 0, y: 0, z: 0, hx: 1, hz: 0, left: 0, wob: Array.from({ length: GN }, () => [R(0, TAU), R(0.3, 0.7)]) };
+  // --- songbirds: slots 16..25
+  const S0 = 16, SN = 10;
+  const song = Array.from({ length: SN }, (_, k) => ({ i: S0 + k, rest: R(8, 25), fly: false, x0: 0, z0: 0, x1: 0, z1: 0, u: 0, dur: 1, len: 1 }));
+  // --- starlings: slots 26..115
+  const M0 = 26, MN = isMobile ? 220 : 400;
+  const murm = { cx: 0, cz: 0, set: false, last: Array.from({ length: MN }, () => new V3()), unit: Array.from({ length: MN }, () => {
+    let x, y, z; do { x = R(-1, 1); y = R(-1, 1); z = R(-1, 1); } while (x * x + y * y + z * z > 1);
+    return [x, y, z, R(0, TAU)];
+  }) };
+  for (let i = 0; i < N; i++) {
+    hide(i);
+    const k = i < 3 ? 0 : i < 16 ? 1 : i < 26 ? 2 : 3;
+    col.setRGB(...[[0.15, 0.11, 0.08], [0.13, 0.12, 0.11], [0.2, 0.15, 0.11], [0.05, 0.05, 0.06]][k]).multiplyScalar(R(0.85, 1.15));
+    mesh.setColorAt(i, col);
+  }
+
+  function update(dt, f, h) {
+    const day = TOD.day > 0.4, rain = WX.rain, t = U.uTime.value;
+    const gy = heightAt(f.x, f.z);
+    // buzzards ride thermals somewhere within a few hundred metres, rising as they circle
+    const rapOn = day && h > 9.3 && h < 18.6 && rain < 0.1 && WX.clouds < 0.85;
+    for (const b of RAP) {
+      if (!rapOn) { hide(b.i); b.set = false; continue; }
+      if (!b.set || Math.hypot(b.cx - f.x, b.cz - f.z) > 900) {
+        const a = R(0, TAU), d = R(150, 520);
+        b.cx = f.x + Math.cos(a) * d; b.cz = f.z + Math.sin(a) * d; b.set = true;
+        b.base = heightAt(b.cx, b.cz); b.h = R(60, 110);
+      }
+      b.a += b.dir * (10 / b.r) * dt;
+      b.h += dt * 0.6;
+      if (b.h > 190) { b.set = false; } // topped out: glide off to the next thermal
+      b.flapT -= dt;
+      const flapping = b.flapT < 0;
+      if (b.flapT < -1.6) b.flapT = R(6, 18);
+      setFlap(b.i, flapping ? 14 : 0, flapping ? 0.28 : 0, b.i * 1.7, 0);
+      const x = b.cx + Math.cos(b.a) * b.r, z = b.cz + Math.sin(b.a) * b.r;
+      const yaw = Math.atan2(-Math.sin(b.a) * b.dir, Math.cos(b.a) * b.dir);
+      put(b.i, x, b.base + b.h + 2 * Math.sin(t * 0.3 + b.i), z, yaw, 0.04, -0.42 * b.dir, 0.68);
+    }
+    // geese: every minute or two in the morning and evening, a skein crosses the sky
+    const geeseHours = (h > 6 && h < 10.5) || (h > 15.5 && h < 20.3);
+    if (!geese.on) {
+      geese.wait -= dt;
+      if (geese.wait < 0) {
+        geese.wait = R(70, 200);
+        if (day && geeseHours && rain < 0.5) {
+          const a = R(0, TAU), side = R(-260, 260);
+          geese.hx = Math.cos(a); geese.hz = Math.sin(a);
+          geese.x = f.x - geese.hx * 750 - geese.hz * side; geese.z = f.z - geese.hz * 750 + geese.hx * side;
+          geese.y = gy + R(85, 140); geese.left = 1500; geese.on = true;
+        }
+      }
+      for (let k = 0; k < GN; k++) hide(G0 + k);
+    } else {
+      const sp = 16 * dt;
+      geese.x += geese.hx * sp; geese.z += geese.hz * sp; geese.left -= sp;
+      if (geese.left < 0 || !day) geese.on = false;
+      const yaw = Math.atan2(geese.hx, geese.hz);
+      for (let k = 0; k < GN; k++) {
+        const rank = Math.ceil(k / 2), sideK = k === 0 ? 0 : k % 2 ? 1 : -1, [ph, wb] = geese.wob[k];
+        const back = rank * 2.6 + Math.sin(t * wb + ph) * 0.4, lat = sideK * rank * 1.9 + Math.sin(t * wb * 1.3 + ph) * 0.3;
+        const x = geese.x - geese.hx * back - geese.hz * lat, z = geese.z - geese.hz * back + geese.hx * lat;
+        setFlap(G0 + k, 17, 0.42, ph * 3, 0);
+        put(G0 + k, x, geese.y + Math.sin(t * 0.7 + ph) * 0.5 - rank * 0.15, z, yaw, 0, 0, 0.82);
+      }
+    }
+    // songbirds: drop out of the grass, bound across to somewhere near, and land again
+    const songOn = day && rain < 0.2 && h > 5.8 && h < 20.6;
+    for (const b of song) {
+      if (!b.fly) {
+        hide(b.i);
+        b.rest -= dt;
+        if (b.rest < 0 && songOn) {
+          for (let tries = 0; tries < 6; tries++) {
+            const a0 = R(0, TAU), d0 = R(6, 45), a1 = R(0, TAU), d1 = R(14, 45);
+            const x0 = f.x + Math.cos(a0) * d0, z0 = f.z + Math.sin(a0) * d0, x1 = x0 + Math.cos(a1) * d1, z1 = z0 + Math.sin(a1) * d1;
+            if (!landOK(x0, z0) || !landOK(x1, z1)) continue;
+            Object.assign(b, { x0, z0, x1, z1, u: 0, len: d1, dur: d1 / R(7, 10), fly: true });
+            break;
+          }
+          if (!b.fly) b.rest = R(1, 3);
+        }
+        continue;
+      }
+      b.u += dt / b.dur;
+      if (b.u >= 1 || !songOn) { b.fly = false; b.rest = R(2, 9); hide(b.i); continue; }
+      const u = b.u, x = lerp(b.x0, b.x1, u), z = lerp(b.z0, b.z1, u);
+      const bounds = Math.max(2, Math.round(b.len / 4));
+      const wave = Math.sin(u * bounds * TAU);
+      const y = heightAt(x, z) + 0.5 + 3.2 * Math.sin(Math.PI * u) + 0.45 * wave;
+      const flap = Math.cos(u * bounds * TAU) > -0.1; // beat on the way up, tuck on the way down
+      setFlap(b.i, flap ? 85 : 0, flap ? 0.5 : 0, b.i, flap ? 0 : 1);
+      put(b.i, x, y, z, Math.atan2(b.x1 - b.x0, b.z1 - b.z0), 0.35 * Math.cos(u * bounds * TAU) + 0.5 * Math.cos(Math.PI * u), 0, 0.13);
+    }
+    // starlings gather over the fields in the evening and wheel as one shape-shifting cloud
+    const murmOn = day && h > 16.6 && h < 20.2 && rain < 0.3;
+    if (!murmOn) { for (let k = 0; k < MN; k++) hide(M0 + k); murm.set = false; }
+    else {
+      if (!murm.set || Math.hypot(murm.cx - f.x, murm.cz - f.z) > 1100) {
+        const a = R(0, TAU), d = R(240, 420);
+        murm.cx = f.x + Math.cos(a) * d; murm.cz = f.z + Math.sin(a) * d; murm.set = true;
+        murm.base = Math.max(heightAt(murm.cx, murm.cz), gy) + R(40, 60);
+      }
+      const tt = t * 0.6;
+      const cx = murm.cx + Math.sin(tt * 0.083) * 110, cz = murm.cz + Math.cos(tt * 0.067) * 110, cy = murm.base + 9 * Math.sin(tt * 0.11);
+      const ax = 17 + 9 * Math.sin(tt * 0.21), ay = 5 + 3 * Math.sin(tt * 0.33 + 1), az = 11 + 6 * Math.sin(tt * 0.17 + 2);
+      const yawS = tt * 0.23 + Math.sin(tt * 0.13) * 1.4, cy0 = Math.cos(yawS), sy0 = Math.sin(yawS), tilt = 0.35 * Math.sin(tt * 0.12);
+      for (let k = 0; k < MN; k++) {
+        const [ux, uy, uz, ph] = murm.unit[k];
+        const lx = ux * ax + 3.5 * Math.sin(tt * 1.1 + uz * 3.1 + ph * 0.2), ly = uy * ay + tilt * ux * ax + 1.8 * Math.sin(tt * 0.9 + ux * 2.4), lz = uz * az;
+        const x = cx + lx * cy0 - lz * sy0, z = cz + lx * sy0 + lz * cy0, y = cy + ly;
+        const L = murm.last[k], dx = x - L.x, dy = y - L.y, dz = z - L.z;
+        const yaw = Math.atan2(dx, dz), pitch = Math.atan2(dy, Math.hypot(dx, dz) + 1e-4);
+        L.set(x, y, z);
+        setFlap(M0 + k, 70, 0.4, ph * 7, 0);
+        put(M0 + k, x, y, z, yaw, pitch, 0, 0.3);
+      }
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    flapA.needsUpdate = true;
+  }
+  return { mesh, update, state: { RAP, geese, song, murm } };
+}
+
 function buildMotes() {
   const n = isMobile ? 260 : 520;
   const rnd = mulberry32(8);
@@ -4288,7 +4749,7 @@ const GradeShader = {
 /* ------------------------------------------------------------------ */
 /*  Build everything                                                   */
 /* ------------------------------------------------------------------ */
-let swing, birds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes, rain;
+let swing, birds, skyBirds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes, rain;
 
 async function init() {
   await step('Painting the sky…');
@@ -4344,6 +4805,8 @@ async function init() {
   scene.add(animals.group);
   birds = buildBirds();
   scene.add(birds.mesh);
+  skyBirds = buildSkyBirds();
+  scene.add(skyBirds.mesh);
   bats = buildBats(birds.mesh);
   scene.add(bats.mesh);
   butterflies = buildButterflies(isMobile ? 16 : 28);
@@ -4388,7 +4851,7 @@ async function init() {
   }
   if (start === 'walk') enterWalk();
   settleWorld();
-  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, controls, settleWorld, WX, U, rain, forestTile, lakeAt, lakeEdge, cellLake, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
+  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, controls, settleWorld, WX, U, rain, skyBirds, forestTile, lakeAt, lakeEdge, cellLake, lakesNear, coverAt, bloomKind, BLOOMS, fieldEdge, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
 
   renderer.compile(scene, camera);
   composer.render(0.016);
@@ -4833,6 +5296,8 @@ if (reducedMotion) { WX_PRESETS.clear.wind = 15; $('wind').value = 15; }
 function syncWeatherUI() {
   const v = {};
   for (const k of WX_KEYS) { v[k] = +$(k).value; $(k + 'Out').textContent = v[k]; }
+  if (document.activeElement !== $('fogQuick')) $('fogQuick').value = v.fog;
+  $('fogQuickOut').textContent = v.fog;
   for (const b of document.querySelectorAll('[data-wx]')) {
     const p = WX_PRESETS[b.dataset.wx];
     b.setAttribute('aria-pressed', String(WX_KEYS.every((k) => p[k] === v[k])));
@@ -4851,6 +5316,8 @@ function setWeather(now) {
   refreshInfo();
 }
 for (const k of WX_KEYS) $(k).addEventListener('input', () => setWeather(false));
+// the bar's own Fog slider drives the panel's
+$('fogQuick').addEventListener('input', (e) => { $('fog').value = e.target.value; setWeather(false); });
 for (const b of document.querySelectorAll('[data-wx]')) {
   b.addEventListener('click', () => {
     const p = WX_PRESETS[b.dataset.wx];
@@ -5045,6 +5512,7 @@ function frame() {
   const dryish = WX.rain < 0.25;
   birds.update(dt);
   birds.mesh.visible = TOD.day > 0.4 && WX.rain < 0.4;
+  skyBirds.update(dt, player.mode === 'orbit' ? camera.position : player.pos, h);
   fireflies.visible = dryish;
   bats.update(dt, dryish && TOD.night > 0.25 && ((h > 19.9 && h < 23.2) || (h > 3.6 && h < 5.7)));
   butterflies.update(t, h > 8.2 && h < 19.4 && WX.rain < 0.12 && WX.clouds < 0.8);
