@@ -379,6 +379,24 @@ const nA = perlin(101), nB = perlin(202), nC = perlin(303), nD = perlin(404), nE
 const nW1 = perlin(611), nW2 = perlin(722), nW3 = perlin(833), nW4 = perlin(944), nW5 = perlin(1055);
 // noises for the ground cover (heath, grazing, flower fields, stones) out in the countryside
 const nG1 = perlin(1166), nG2 = perlin(1277), nG3 = perlin(1388), nG4 = perlin(1499), nG5 = perlin(1511);
+// mountains, rivers and streams
+const nM1 = perlin(1622), nM2 = perlin(1733), nM3 = perlin(1844), nR1 = perlin(1955), nR2 = perlin(2066), nR3 = perlin(2177), nR4 = perlin(2288);
+
+// The view from the meadow (CAM_HOME) keeps everything it always showed: lakes inside its field of
+// view (out to 6 km) follow the old, sparser rules, and the mountains, rivers and streams the world
+// gained later stay out of its sight lines (heroShade).
+const CAM0 = { x: -6, z: 40 };
+const HOME_GRASS = { x: -2, z: 8 }; // centre of the hand-sown meadow around the tree
+const HERO_DIR = (() => { const dx = -13.5 - CAM0.x, dz = 0 - CAM0.z, d = Math.hypot(dx, dz); return [dx / d, dz / d]; })();
+function inHeroView(x, z) {
+  const dx = x - CAM0.x, dz = z - CAM0.z, d = Math.hypot(dx, dz);
+  return d < 6000 && (dx * HERO_DIR[0] + dz * HERO_DIR[1]) / Math.max(d, 1) > Math.cos(THREE.MathUtils.degToRad(56));
+}
+// 1 inside the meadow view's sight lines (out to where its far plane ends), 0 well outside them
+function heroShade(x, z) {
+  const dx = x - CAM0.x, dz = z - CAM0.z, d = Math.hypot(dx, dz);
+  return smooth(0.17, 0.53, (dx * HERO_DIR[0] + dz * HERO_DIR[1]) / Math.max(d, 1)) * (1 - smooth(15000, 19000, d));
+}
 
 // Home: the meadow around the tree, the misty valley below it and the ring of hills beyond.
 function homeHeight(x, z) {
@@ -401,28 +419,121 @@ function homeHeight(x, z) {
 
 // The rest of the world goes on for ever: meadow plateaus at the same height as home, cut by
 // misty valleys, rolling downs, and here and there a range of high ridges.
-function worldHeight(x, z) {
-  let h = fbm(nA, x * 0.0065, z * 0.0065, 3) * 2.4 + nB(x * 0.035, z * 0.035) * 0.32;
+// long winding valleys where this low noise crosses zero; rivers run along their floors
+function valleyF(x, z) {
   const wx = x + 120 * nW4(x * 0.0017, z * 0.0017), wz = z + 120 * nW4(x * 0.0017 + 7.7, z * 0.0017 + 3.3);
-  // long winding valleys where a low noise crosses zero
-  const v = Math.abs(fbm(nW1, wx * 0.00042, wz * 0.00042, 3));
+  return fbm(nW1, wx * 0.00042, wz * 0.00042, 3);
+}
+// Alpine ranges: big massifs with peaks far above the snowline, out beyond the home hills.
+function alpineMask(x, z) {
+  const n = fbm(nM1, x * 0.00012 + 4.4, z * 0.00012 - 2.6, 2) + 0.08;
+  if (n <= 0.02) return 0;
+  const sh = heroShade(x, z);
+  return sh >= 1 ? 0 : smooth(0.02, 0.2, n) * (1 - sh) * smooth(HOME_R0, HOME_R1 + 800, Math.hypot(x - HOME_C.x, z - HOME_C.z));
+}
+const SNOW0 = 820;
+const snowLine = (x, z) => SNOW0 + 90 * nM3(x * 0.0011 + 2.2, z * 0.0011 - 7.1);
+const TREELINE = (x, z) => snowLine(x, z) - 230;
+// Snow, bare rock and alpine scree at a point (o[k..k+2]), from its height and how level it is (ny).
+function mountainCover(x, z, h, ny, o, k) {
+  const sl = snowLine(x, z);
+  o[k] = smooth(sl - 40, sl + 80, h) * smooth(0.3, 0.55, ny + 0.25 * smooth(sl, sl + 450, h));
+  const am = h > 200 ? alpineMask(x, z) : 0;
+  o[k + 1] = am * smooth(200, 450, h) * smooth(0.8, 0.6, ny);
+  o[k + 2] = am * smooth(350, 750, h);
+  return o;
+}
+// the water level of the rivers: nearly flat, falling gently over kilometres
+const riverLevel = (x, z) => -56.3 + 1.2 * nR1(x * 0.0005 + 9.1, z * 0.0005 - 4.4);
+// What worldHeight found about the river at the last point it was asked for (read by waterAt).
+const RIV = { x: NaN, z: NaN, d: 1e9, hw: 0, s: 0, gx: 0, gz: 0, h: 0 };
+function worldHeight(x, z) {
+  const bumps = fbm(nA, x * 0.0065, z * 0.0065, 3) * 2.4 + nB(x * 0.035, z * 0.035) * 0.32;
+  let h = bumps;
+  const f = valleyF(x, z), v = Math.abs(f);
   const val = 1 - smooth(0.016, 0.055, v);
   h -= 56 * val;
   h += 9 * fbm(nW2, x * 0.0032, z * 0.0032, 2) * (1 - 0.6 * val);
+  let up = 0;
   const m = smooth(0.06, 0.24, fbm(nW3, x * 0.00021 + 1.7, z * 0.00021 + 8.2, 2));
   if (m > 0) {
     const r = ridged(nD, x * 0.00052 + 3.1, z * 0.00052 - 1.7, 5);
     const big = 0.5 + 0.5 * nE(x * 0.00025, z * 0.00025);
-    h += m * (24 + 360 * r * (0.5 + 0.95 * big));
+    up = m * (24 + 360 * r * (0.5 + 0.95 * big));
+  }
+  const am = alpineMask(x, z);
+  if (am > 0) {
+    const r = ridged(nM2, x * 0.00033 + 7.7, z * 0.00033 - 3.3, 6);
+    const pk = 0.5 + 0.5 * nM3(x * 0.00016 + 1.1, z * 0.00016 + 5.5);
+    up += am * (60 + 1800 * Math.pow(r, 1.6) * (0.45 + 0.85 * pk));
+  }
+  RIV.x = x; RIV.z = z; RIV.s = 0; RIV.d = 1e9;
+  const gate = v < 0.15 ? 1 - heroShade(x, z) : 0;
+  if (gate <= 0) return h + up;
+  // out of the meadow's sight the valleys cut through ridges and ranges as gorges, with a river on the floor
+  h += up * (1 - (1 - smooth(0.012, 0.14, v)) * gate);
+  if (v < 0.026) {
+    const e = 2, gx = (valleyF(x + e, z) - f) / e, gz = (valleyF(x, z + e) - f) / e, g = Math.hypot(gx, gz) + 1e-9;
+    const d = v / g, hw = 6 + 8 * (0.5 + 0.5 * nR2(x * 0.0009 + 3.1, z * 0.0009 - 1.7));
+    const wl = riverLevel(x, z);
+    // rivers begin out beyond the home hills
+    const s = gate * smooth(HOME_R1, HOME_R1 + 700, Math.hypot(x - HOME_C.x, z - HOME_C.z));
+    if (s > 0) {
+      const core = (1 - smooth(hw + 4, hw + 34, d)) * s;
+      h = lerp(h, wl + 0.75 + 0.2 * bumps, core); // a flat floodplain
+      const hwS = hw * smooth(0, 0.35, s), depth = (1.3 + 0.08 * hw) * smooth(0, 0.35, s);
+      if (d < hwS + 8) {
+        const t = d / Math.max(hwS, 0.01);
+        const prof = t < 1 ? wl - depth * (1 - t * t) - 0.12 : lerp(wl - 0.12, h, smooth(hwS, hwS + 8, d));
+        h = Math.min(h, prof);
+      }
+      RIV.d = d; RIV.hw = hwS; RIV.s = s; RIV.gx = gx / g; RIV.gz = gz / g;
+    }
   }
   return h;
 }
 const HOME_C = { x: 0, z: -30 }, HOME_R0 = 2300, HOME_R1 = 4200;
-function baseHeight(x, z) {
+function baseHeight0(x, z) {
   const d = Math.hypot(x - HOME_C.x, z - HOME_C.z);
-  if (d < HOME_R0) return homeHeight(x, z);
+  if (d < HOME_R0) { RIV.s = 0; RIV.x = x; RIV.z = z; return (RIV.h = homeHeight(x, z)); }
   const w = smooth(HOME_R0, HOME_R1, d);
-  return w >= 1 ? worldHeight(x, z) : lerp(homeHeight(x, z), worldHeight(x, z), w);
+  return (RIV.h = w >= 1 ? worldHeight(x, z) : lerp(homeHeight(x, z), worldHeight(x, z), w));
+}
+// Streams: a finer network of their own, on the plateaus, downs and hillsides. Each runs in a gully
+// cut a little below the lowest ground across it; they fade out (springs) where their mask ends.
+function streamF(x, z) {
+  const wx = x + 40 * nR3(x * 0.004, z * 0.004), wz = z + 40 * nR3(x * 0.004 + 5.2, z * 0.004 - 1.3);
+  return fbm(nR4, wx * 0.0011, wz * 0.0011, 2);
+}
+const STR = { on: false, x: 0, z: 0, d: 0, hw: 0, wl: 0, tx: 0, tz: 0 };
+function streamAt(x, z) {
+  STR.on = false;
+  const f = streamF(x, z);
+  if (Math.abs(f) > 0.03) return STR;
+  const dh = Math.hypot(x - HOME_GRASS.x, z - HOME_GRASS.z);
+  if (dh < 330) return STR;
+  const mask = smooth(-0.05, 0.12, nR2(x * 0.00055 - 6.3, z * 0.00055 + 2.9)) * smooth(330, 480, dh) * (1 - heroShade(x, z));
+  if (mask <= 0) return STR;
+  const e = 1.5, gx = (streamF(x + e, z) - f) / e, gz = (streamF(x, z + e) - f) / e, g2 = gx * gx + gz * gz + 1e-12, g = Math.sqrt(g2);
+  const d = Math.abs(f) / g, hw = 1.7 * mask * (0.6 + 0.4 * nR3(x * 0.003 - 4.1, z * 0.003 + 8.8));
+  if (d > hw + 3.5 || hw < 0.05) return STR;
+  // the centre line, and the lowest of the ground on it and on both banks
+  const cx = x - f * gx / g2, cz = z - f * gz / g2, nx = gx / g, nz = gz / g, o = hw + 2.5;
+  const h0 = baseHeight0(cx, cz);
+  if (RIV.s > 0 && RIV.d < RIV.hw + 30) return STR; // a river already takes the water here
+  const hwS = hw * (1 - smooth(snowLine(cx, cz) - 320, snowLine(cx, cz) - 150, h0)); // none up in the snow
+  if (d > hwS + 3.5 || hwS < 0.05) return STR;
+  const wl = Math.min(h0, baseHeight0(cx + nx * o, cz + nz * o), baseHeight0(cx - nx * o, cz - nz * o)) - 0.3;
+  STR.on = true; STR.x = cx; STR.z = cz; STR.d = d; STR.hw = hwS; STR.wl = wl; STR.tx = -nz; STR.tz = nx;
+  return STR;
+}
+function baseHeight(x, z) {
+  const S = streamAt(x, z), on = S.on, sd = S.d, shw = S.hw, swl = S.wl;
+  const h = baseHeight0(x, z); // last, so RIV describes this point
+  if (!on) return h;
+  const depth = 0.25 + 0.3 * shw, t = sd / shw;
+  const prof = t < 1 ? swl - depth * (1 - t * t) - 0.08 : lerp(swl - 0.08, h, smooth(shw, shw + 2.5, sd));
+  return Math.min(h, prof);
 }
 
 // Lakes: bowls pressed into the land, with a flat beach and a soft bank. The one beside the tree
@@ -458,15 +569,7 @@ const WL = (() => {
 LAKE.wl = WL;
 
 const LAKE_CELL = 560, POND_CELL = 300, POND_OFF = 150;
-const CAM0 = { x: -6, z: 40 }; // where the meadow view stands (CAM_HOME)
 const lakeCells = new Map(), pondCells = new Map();
-// The hero view from the meadow keeps the lakes it always had: inside its field of view (from the
-// camera's spot out to 6 km) the old, sparser rules hold.
-const HERO_DIR = (() => { const dx = -13.5 - CAM0.x, dz = 0 - CAM0.z, d = Math.hypot(dx, dz); return [dx / d, dz / d]; })();
-function inHeroView(x, z) {
-  const dx = x - CAM0.x, dz = z - CAM0.z, d = Math.hypot(dx, dz);
-  return d < 6000 && (dx * HERO_DIR[0] + dz * HERO_DIR[1]) / Math.max(d, 1) > Math.cos(THREE.MathUtils.degToRad(56));
-}
 // level enough to hold water: the ground around the outline varies by less than `tol`
 function lakeFits(L, tol, n) {
   let lo = Infinity, hi = -Infinity;
@@ -478,6 +581,15 @@ function lakeFits(L, tol, n) {
   }
   L.wl = lo - 0.28;
   return true;
+}
+// Lakes keep clear of the river valleys (a river and a lake would disagree about the water's level).
+function onRiver(L) {
+  if (Math.hypot(L.x - HOME_C.x, L.z - HOME_C.z) < HOME_R0 + 200) return false;
+  for (let k = 0; k <= 8; k++) {
+    const [x, z] = k === 8 ? [L.x, L.z] : lakeEdge(L, (k / 8) * TAU, 1.4);
+    if (Math.abs(valleyF(x, z)) < 0.034 && heroShade(x, z) < 1) return true;
+  }
+  return false;
 }
 function cellLake(i, j) {
   const key = (i + 40000) * 80000 + (j + 40000);
@@ -491,7 +603,7 @@ function cellLake(i, j) {
     const ax = 18 + 48 * Math.pow(r(), 1.4), az = ax * (0.45 + 0.4 * r());
     const cand = makeLake(x, z, ax, az, r() * Math.PI, [r() * TAU, r() * TAU, r() * TAU], 1.7 + ax / 28);
     const dHome = Math.hypot(x - LAKE.x, z - LAKE.z), hero = inHeroView(x, z);
-    if (hero ? roll < 0.6 && dHome > 1250 && lakeFits(cand, 7, 40) : dHome > 480 && lakeFits(cand, 9, 40)) {
+    if (hero ? roll < 0.6 && dHome > 1250 && lakeFits(cand, 7, 40) : dHome > 480 && lakeFits(cand, 9, 40) && !onRiver(cand)) {
       cand.id = key; L = cand;
       // one the world had before ponds and the closer lakes came: woods made around it stay exactly as they were
       cand.legacy = roll < 0.6 && dHome > 1250 && lakeFits(cand, 7, 40);
@@ -517,7 +629,7 @@ function cellPond(i, j) {
       const L = cellLake(Math.floor(x / LAKE_CELL) + a, Math.floor(z / LAKE_CELL) + b);
       if (L && Math.abs(x - L.x) < L.R + cand.R + 12 && Math.abs(z - L.z) < L.R + cand.R + 12) ok = false;
     }
-    if (ok && lakeFits(cand, 3.2, 24)) { cand.id = 'p' + key; cand.pond = true; P = cand; }
+    if (ok && lakeFits(cand, 3.2, 24) && !onRiver(cand)) { cand.id = 'p' + key; cand.pond = true; P = cand; }
   }
   pondCells.set(key, P);
   return P;
@@ -564,15 +676,47 @@ function heightAt(x, z, legacyOnly = false) {
   }
   return h;
 }
-// Depth of water at a point: positive in a lake, negative (height above the water) on its banks,
-// and a large negative number away from any lake.
+// Running water at a point (rivers and streams): its level, or -1e9 where there is none; with
+// flow, also which way it runs (tx, tz) and how fast.
+const RUN = { wl: -1e9, kind: 0, tx: 0, tz: 0, speed: 0 };
+function runningWater(x, z, flow = false) {
+  RUN.wl = -1e9; RUN.kind = 0;
+  const L = lakeAt(x, z);
+  if (L && lakeQOf(L, x, z) < 1.35) return RUN; // the lake takes over
+  if (RIV.x !== x || RIV.z !== z) baseHeight0(x, z);
+  if (RIV.s > 0 && RIV.d < RIV.hw + 1.5 && RIV.h < riverLevel(x, z) + 2.5) {
+    RUN.wl = riverLevel(x, z); RUN.kind = 2;
+    if (flow) {
+      let tx = -RIV.gz, tz = RIV.gx;
+      if (riverLevel(x + tx * 40, z + tz * 40) > riverLevel(x - tx * 40, z - tz * 40)) { tx = -tx; tz = -tz; }
+      RUN.tx = tx; RUN.tz = tz; RUN.speed = 0.75;
+    }
+    return RUN;
+  }
+  const S = streamAt(x, z);
+  if (S.on && S.d < S.hw + 1.2) {
+    RUN.wl = S.wl; RUN.kind = 1;
+    if (flow) {
+      let tx = S.tx, tz = S.tz;
+      const cx = S.x, cz = S.z, a = baseHeight0(cx + tx * 5, cz + tz * 5), b = baseHeight0(cx - tx * 5, cz - tz * 5);
+      if (a > b) { tx = -tx; tz = -tz; }
+      RUN.tx = tx; RUN.tz = tz; RUN.speed = 0.6 + Math.min(Math.abs(a - b) / 10, 0.3) * 5;
+    }
+  }
+  return RUN;
+}
+// Depth of water at a point: positive in a lake, river or stream, negative (height above the water)
+// on its banks, and a large negative number away from any water.
 function waterDepth(x, z) {
   const L = lakeAt(x, z);
-  if (!L) return -50;
-  const d = L.wl - heightAt(x, z);
-  return L.home || lakeQOf(L, x, z) < 1.0 ? d : Math.min(d, -0.05);
+  if (L) {
+    const d = L.wl - heightAt(x, z), q = lakeQOf(L, x, z);
+    if (L.home || q < 1.35) return L.home || q < 1.0 ? d : Math.min(d, -0.05);
+  }
+  const h = heightAt(x, z), W = runningWater(x, z);
+  return W.kind ? W.wl - h : L ? Math.min(L.wl - h, -0.05) : -50;
 }
-const waterLevelAt = (x, z) => { const L = lakeAt(x, z); return L ? L.wl : -1e9; };
+const waterLevelAt = (x, z) => { const L = lakeAt(x, z); return L ? L.wl : runningWater(x, z).wl; };
 // A small wooden jetty runs out from the west shore.
 const JETTY = { x0: 16.4, x1: 28.6, z: -13, hw: 0.8, top: WL + 0.62 };
 const onJetty = (x, z, m = 0) => x > JETTY.x0 - m && x < JETTY.x1 + m && Math.abs(z - JETTY.z) < JETTY.hw + m;
@@ -638,6 +782,10 @@ const U = {
   uTreeXZ: { value: new THREE.Vector2(-0.5, -0.3) },
   uClearXZ: { value: new THREE.Vector2(-0.5, -0.3) }, // the mist thins around here: the tree, or wherever you walk
   uFrost: { value: 1 },
+  // the wisps of light that drift about at night: position and strength, and colour
+  uWispOn: { value: 0 },
+  uWispP: { value: Array.from({ length: isMobile ? 5 : 8 }, () => new THREE.Vector4(0, -1e5, 0, 0)) },
+  uWispC: { value: Array.from({ length: isMobile ? 5 : 8 }, () => new THREE.Color(0, 0, 0)) },
   uFrostAxis: { value: new THREE.Vector2(-sunDir.x, -sunDir.z).normalize() },
   uWaterLevel: { value: WL },
   uPush: { value: Array.from({ length: 4 }, () => new THREE.Vector4(0, -999, 0, 0)) },
@@ -957,6 +1105,25 @@ vec3 applyAtmo(vec3 col, vec3 wp) {
 }
 `;
 
+// Light from the night's wisps: a soft falloff over 15 m or so, wrapped round what faces away.
+const WISP_GLSL = /* glsl */`
+#define NW ${isMobile ? 5 : 8}
+uniform float uWispOn;
+uniform vec4 uWispP[NW];
+uniform vec3 uWispC[NW];
+vec3 wispLight(vec3 wp, vec3 wn) {
+  vec3 s = vec3(0.0);
+  for (int i = 0; i < NW; i++) {
+    vec4 w = uWispP[i];
+    vec3 d = w.xyz - wp;
+    float dd = dot(d, d);
+    float att = w.w / (1.0 + dd * 0.45) * (1.0 - smoothstep(110.0, 330.0, dd));
+    s += uWispC[i] * att * (0.3 + 0.7 * max(dot(wn, d * inversesqrt(dd + 1e-4)), 0.0));
+  }
+  return s;
+}
+`;
+
 // Lambert with wrapped diffuse and back-light translucency (grass blades, leaves).
 const LAMBERT_SOFT = /* glsl */`
 varying vec3 vViewPosition;
@@ -1007,7 +1174,9 @@ function patch(material, o = {}) {
     if (o.vBegin) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + o.vBegin);
     if (o.vNormal) vs = vs.replace('#include <defaultnormal_vertex>', o.vNormal);
 
-    fs = fs.replace('#include <common>', '#include <common>\n' + GLSL_COMMON + GLSL_ATMO + (o.fPars || ''));
+    const lit = fs.includes('#include <normal_fragment_begin>');
+    fs = fs.replace('#include <common>', '#include <common>\n' + GLSL_COMMON + GLSL_ATMO + WISP_GLSL + (o.fPars || ''));
+    if (lit) fs = fs.replace('#include <aomap_fragment>', '#include <aomap_fragment>\nif (uWispOn > 0.0) reflectedLight.directDiffuse += diffuseColor.rgb * wispLight(vWorldPos, inverseTransformDirection(normal, viewMatrix));');
     fs = fs.replace('#include <fog_pars_fragment>', 'varying vec3 vWorldPos;');
     fs = fs.replace('#include <fog_fragment>', 'gl_FragColor.rgb = applyAtmo(gl_FragColor.rgb, vWorldPos);');
     if (o.light) fs = fs.replace('#include <lights_lambert_pars_fragment>', (o.defines || '') + LAMBERT_SOFT);
@@ -1209,9 +1378,9 @@ function groundMaterial() {
     light: true,
     defines: '#define TRANS_MASK vSheen\n',
     uniforms: { uWrap: { value: 0.45 }, uTrans: { value: 0.6 }, uTransCol: { value: new THREE.Color(1.0, 0.78, 0.42) } },
-    vPars: 'varying float vSheen; attribute float aLakeY; varying float vLakeY; attribute vec4 aCover; attribute vec4 aBloom; varying vec4 vCover; varying vec4 vBloom;',
-    vBegin: 'vLakeY = aLakeY; vCover = aCover; vBloom = aBloom; { float dS = distance((modelMatrix * vec4(transformed, 1.0)).xyz, cameraPosition); vSheen = smoothstep(12.0, 80.0, dS) * (1.0 - smoothstep(300.0, 900.0, dS)); }',
-    fPars: 'varying float vSheen; varying float vLakeY; varying vec4 vCover; varying vec4 vBloom;',
+    vPars: 'varying float vSheen; attribute float aLakeY; varying float vLakeY; attribute vec4 aCover; attribute vec4 aBloom; varying vec4 vCover; varying vec4 vBloom; attribute vec3 aAlp; varying vec3 vAlp;',
+    vBegin: 'vLakeY = aLakeY; vCover = aCover; vBloom = aBloom; vAlp = aAlp; { float dS = distance((modelMatrix * vec4(transformed, 1.0)).xyz, cameraPosition); vSheen = smoothstep(12.0, 80.0, dS) * (1.0 - smoothstep(300.0, 900.0, dS)); }',
+    fPars: 'varying float vSheen; varying float vLakeY; varying vec4 vCover; varying vec4 vBloom; varying vec3 vAlp;',
     fColor: /* glsl */`
       vec3 wp = vWorldPos;
       float camD = distance(wp, cameraPosition);
@@ -1270,6 +1439,15 @@ function groundMaterial() {
       float woods = smoothstep(0.55, 0.62, fbm3(wp.xz * 0.0021 + 4.0));
       farC = mix(farC, vec3(0.025, 0.04, 0.02), woods);
       c = mix(c, farC, far);
+      // mountains: thin turf and scree up high, bare rock on steep faces, snow above the snowline
+      if (vAlp.x + vAlp.y + vAlp.z > 0.0) {
+        float rn = vnoise(wp.xz * 0.11) * 0.6 + vnoise(wp.xz * 0.6) * 0.4;
+        c = mix(c, mix(vec3(0.06, 0.058, 0.04), vec3(0.11, 0.1, 0.085), rn), vAlp.z * 0.7);
+        vec3 rockC = mix(vec3(0.06, 0.058, 0.056), vec3(0.15, 0.14, 0.13), rn) * (0.8 + 0.4 * vnoise(vec2(wp.y * 0.35, wp.x * 0.02 + wp.z * 0.02)));
+        c = mix(c, rockC, vAlp.y);
+        float snow = smoothstep(0.3, 0.7, vAlp.x + 0.45 * (vnoise(wp.xz * 0.035) - 0.5) + 0.25 * (rn - 0.5));
+        c = mix(c, vec3(0.74, 0.77, 0.83) * (0.92 + 0.08 * rn), snow);
+      }
       diffuseColor.rgb = c;
     `,
     fAO: CANOPY_AO,
@@ -1301,13 +1479,19 @@ function buildTerrain() {
   }
   const NV = sk;
   const index = new THREE.BufferAttribute(new Uint16Array(idx), 1);
-  const hs = new Float32Array(NE * NE), cv1 = new Float32Array(COV);
+  const hs = new Float32Array(NE * NE), rv = new Float32Array(NE * NE), sw = new Float32Array(NE * NE), cv1 = new Float32Array(COV);
 
   function build(level, ix, iz) {
     const size = CH.min * 2 ** level, step = size / CH.n, x0 = ix * size, z0 = iz * size;
-    for (let j = 0; j < NE; j++) for (let i = 0; i < NE; i++) hs[j * NE + i] = heightAt(x0 + (i - 1) * step, z0 + (j - 1) * step);
+    for (let j = 0; j < NE; j++) for (let i = 0; i < NE; i++) {
+      const x = x0 + (i - 1) * step, z = z0 + (j - 1) * step;
+      hs[j * NE + i] = heightAt(x, z);
+      // the river's or stream's level where one runs (worldHeight and streamAt noted them on the way)
+      rv[j * NE + i] = RIV.x === x && RIV.z === z && RIV.s > 0 && RIV.d < RIV.hw + 12 && RIV.h < riverLevel(x, z) + 4 ? riverLevel(x, z) : -1e9;
+      sw[j * NE + i] = STR.on && STR.d < STR.hw + 3 ? STR.wl : -1e9;
+    }
     const pos = new Float32Array(NV * 3), nor = new Float32Array(NV * 3), lk = new Float32Array(NV);
-    const cvr = new Float32Array(NV * 4), blm = new Float32Array(NV * 4);
+    const cvr = new Float32Array(NV * 4), blm = new Float32Array(NV * 4), alp = new Float32Array(NV * 3);
     // ground cover only matters up close (further out the far farmland colours take over)
     const covered = level <= 2 && Math.hypot(Math.abs(x0 + size / 2 - HOME_GRASS.x) + size / 2, Math.abs(z0 + size / 2 - HOME_GRASS.z) + size / 2) > 240;
     let lo = Infinity, hi = -Infinity;
@@ -1318,6 +1502,9 @@ function buildTerrain() {
       nor[v * 3] = nx / l; nor[v * 3 + 1] = ny / l; nor[v * 3 + 2] = nz / l;
       const L = lakeAt(x0 + i * step, z0 + j * step);
       lk[v] = L ? h - L.wl : 50;
+      if (rv[e] > -1e8) lk[v] = Math.min(lk[v], h - rv[e]);
+      else if (level <= 3 && lk[v] > 1 && sw[e] > -1e8) lk[v] = Math.min(lk[v], h - sw[e]);
+      if (h > 300) mountainCover(x0 + i * step, z0 + j * step, h, ny / l, alp, v * 3);
       if (covered) {
         const x = x0 + i * step, z = z0 + j * step;
         coverAt(x, z, h, cv1);
@@ -1334,6 +1521,7 @@ function buildTerrain() {
       nor[v * 3] = nor[t * 3]; nor[v * 3 + 1] = nor[t * 3 + 1]; nor[v * 3 + 2] = nor[t * 3 + 2];
       lk[v] = lk[t];
       for (let q = 0; q < 4; q++) { cvr[v * 4 + q] = cvr[t * 4 + q]; blm[v * 4 + q] = blm[t * 4 + q]; }
+      for (let q = 0; q < 3; q++) alp[v * 3 + q] = alp[t * 3 + q];
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -1341,6 +1529,7 @@ function buildTerrain() {
     g.setAttribute('aLakeY', new THREE.BufferAttribute(lk, 1));
     g.setAttribute('aCover', new THREE.BufferAttribute(cvr, 4));
     g.setAttribute('aBloom', new THREE.BufferAttribute(blm, 4));
+    g.setAttribute('aAlp', new THREE.BufferAttribute(alp, 3));
     g.setIndex(index);
     g.boundingSphere = new THREE.Sphere(new V3(size / 2, (lo + hi) / 2, size / 2), Math.hypot(size / 2, size / 2, (hi - lo) / 2 + drop));
     const mesh = new THREE.Mesh(g, mat);
@@ -1369,6 +1558,7 @@ function buildTerrain() {
   }
 
   const chunks = new Map(); // key -> { mesh, seen }
+  const est = new Float32Array(CH.levels).fill(3); // how long a chunk of each level takes to build, ms
   let shown = new Set(), target = null, tick = 0;
   const last = new V3(1e9, 0, 1e9);
   function update(cam, budgetMs = 3) {
@@ -1376,10 +1566,15 @@ function buildTerrain() {
     if (Math.hypot(cam.x - last.x, cam.z - last.z) > 3) { last.copy(cam); target = select(cam.x, cam.z); }
     if (!target) return false;
     const t0 = performance.now();
+    let built = 0;
     for (const c of target) {
       if (chunks.has(c.key)) continue;
-      if (performance.now() - t0 > budgetMs) return false;
+      // stop when the budget is spent, or when the next chunk would likely overrun it by much
+      const el = performance.now() - t0;
+      if (el > budgetMs || (built > 0 && el + est[c.l] > budgetMs * 1.5)) return false;
       chunks.set(c.key, { mesh: build(c.l, c.ix, c.iz), seen: tick });
+      est[c.l] = est[c.l] * 0.7 + (performance.now() - t0 - el) * 0.3;
+      built++;
     }
     // everything needed is ready: swap in one go
     const keys = new Set(target.map((c) => c.key));
@@ -1955,7 +2150,6 @@ const WILDFLOWERS = [
   { c: [0.93, 0.92, 0.86], w: 0.36 }, { c: [0.96, 0.76, 0.12], w: 0.3 }, { c: [0.72, 0.42, 0.66], w: 0.16 },
   { c: [0.32, 0.46, 0.92], w: 0.1 }, { c: [0.86, 0.3, 0.34], w: 0.08 },
 ];
-const HOME_GRASS = { x: -2, z: 8 }; // centre of the hand-sown meadow around the tree
 // The same palette as the home meadow; the drier north side of home fades into world-wide patches.
 function grassTint(x, z, rnd, out, tmp) {
   const home = 1 - smooth(150, 400, Math.hypot(x, z));
@@ -2141,6 +2335,28 @@ function buildGrassTiles() {
     }
     return any ? o : null;
   }
+  // could a river or stream run through this tile?
+  function mayRun(x0, z0, T) {
+    for (let q = 0; q < 5; q++) {
+      const x = x0 + (q === 4 ? 0.5 : q & 1) * T, z = z0 + (q === 4 ? 0.5 : q >> 1) * T;
+      if (Math.abs(streamF(x, z)) < 0.03 + 0.0012 * T) return true;
+      if (Math.hypot(x - HOME_C.x, z - HOME_C.z) > HOME_R0 && Math.abs(valleyF(x, z)) < 0.028 + 0.0005 * T) return true;
+    }
+    return false;
+  }
+  // snow, rock and high pasture at a tile's corners (null below the mountains)
+  function tileAlpine(x0, z0, T) {
+    const o = new Float32Array(4 * COV);
+    let any = false;
+    for (let q = 0; q < 4; q++) {
+      const x = x0 + (q & 1) * T, z = z0 + (q >> 1) * T, h = heightAt(x, z);
+      if (h < 300) continue;
+      const nx = heightAt(x - 2, z) - heightAt(x + 2, z), nz = heightAt(x, z - 2) - heightAt(x, z + 2);
+      mountainCover(x, z, h, 4 / Math.hypot(nx, 4, nz), o, q * COV);
+      if (o[q * COV] + o[q * COV + 1] + o[q * COV + 2] > 0) any = true;
+    }
+    return any ? o : null;
+  }
   const cw = new Float32Array(COV);
   function covAt(o, x0, z0, T, x, z) {
     const fx = clamp((x - x0) / T, 0, 1), fz = clamp((z - z0) / T, 0, 1);
@@ -2167,11 +2383,13 @@ function buildGrassTiles() {
     };
     // Ground cover zones, from the tile's corners. Their own random stream keeps the grass draws as they were.
     const cov = tileCover(x0, z0, T), r2 = cov ? mulberry32(Math.floor(hash2i(i, j, K.seed + 77) * 4294967296)) : null;
+    const wetTile = mayRun(x0, z0, T), alpT = cov ? tileAlpine(x0, z0, T) : null;
     for (let t = 0; t < n; t++) {
       const x = x0 + r() * T, z = z0 + r() * T, u = r();
       if (!homeKeep(x, z, u)) continue;
       const h = heightAt(x, z), L = lakeAt(x, z);
       if (L && L.wl - h > -0.04) continue;
+      if (wetTile && runningWater(x, z).wl - h > -0.04) continue;
       const tr = Math.abs(x) < 200 && Math.abs(z) < 200 ? trackMask(x, z) : 0;
       if (r() < tr * 0.6) continue;
       const v = grassTint(x, z, r, c, c2);
@@ -2180,6 +2398,11 @@ function buildGrassTiles() {
       if (cov) {
         const w = covAt(cov, x0, z0, T, x, z);
         if (r2() < 0.6 * w[CV.woods] + 0.3 * w[CV.stony]) { r(); r(); r(); continue; } // thinner under trees and among stones
+        if (alpT) { // none on snow or bare rock; short and tawny on the high pastures
+          const al = covAt(alpT, x0, z0, T, x, z);
+          if (r2() < al[0] * 1.3 + al[1] * 0.9) { r(); r(); r(); continue; }
+          c.lerp(GCOL.straw, al[2] * 0.45); size *= 1 - 0.4 * al[2];
+        }
         if (w[CV.heath] > 0) { c2.copy(HEATH[0]).lerp(HEATH[1 + (r2() < 0.45 ? 1 : 0)], r2()); c.lerp(c2, w[CV.heath] * 0.85); }
         c.lerp(GCOL.fresh, w[CV.grazed] * 0.5).lerp(GCOL.deep, w[CV.tall] * 0.35);
         if (r2() < 0.3 * w[CV.tall]) c.lerp(GCOL.straw, 0.55); // seeding heads in the long grass
@@ -2219,7 +2442,12 @@ function buildGrassTiles() {
     let ferns = null, umbels = null, stones = null;
     if (cov && mid) {
       const top = (q) => Math.max(cov[q], cov[COV + q], cov[2 * COV + q], cov[3 * COV + q]);
-      const ground = (x, z) => { const h = heightAt(x, z), L = lakeAt(x, z); return L && L.wl - h > -0.12 ? null : h; };
+      const ground = (x, z) => {
+        const h = heightAt(x, z), L = lakeAt(x, z);
+        if ((L && L.wl - h > -0.12) || (wetTile && runningWater(x, z).wl - h > -0.12)) return null;
+        if (alpT) { const al = covAt(alpT, x0, z0, T, x, z); if (al[0] + al[1] > 0.4) return null; }
+        return h;
+      };
       // flower fields: one flower rules each patch, with a few of the others mixed in
       const mb = top(CV.bloom);
       for (let t = 0, nb = Math.round(T * T * 2.8 * GM * mb); t < nb; t++) {
@@ -2365,6 +2593,40 @@ const TREE_SHAPES = {
   far:    { trunkH: 0.4, cy: 0.62, rx: 0.32, ry: 0.32, lumps: 6, r0: 0.13, r1: 0.2, detail: 0 },
 };
 const SHRUB_SHAPE = { trunkH: 0.12, cy: 0.42, rx: 0.42, ry: 0.32, lumps: 26, r0: 0.1, r1: 0.17, detail: 1 };
+// A mountain pine: a thin trunk under stacked, ragged cones of dark needles (same unit space as blobTree).
+function pineGeo(rnd, tiers, seg) {
+  const parts = [];
+  const trunk = new THREE.CylinderGeometry(0.016, 0.032, 0.32, 5, 1, true).toNonIndexed();
+  trunk.translate(0, 0.16, 0);
+  trunk.deleteAttribute('uv');
+  parts.push(trunk);
+  for (let t = 0; t < tiers; t++) {
+    const f = t / (tiers - 1), y0 = 0.13 + f * 0.64, hgt = 0.3 - f * 0.13, r = 0.24 * (1 - f * 0.8) * (0.9 + 0.2 * rnd());
+    const cone = new THREE.ConeGeometry(r, hgt, seg, 2, false).toNonIndexed();
+    cone.deleteAttribute('uv');
+    const pa = cone.attributes.position;
+    for (let v = 0; v < pa.count; v++) {
+      const x = pa.getX(v), y = pa.getY(v), z = pa.getZ(v), rr = Math.hypot(x, z);
+      const j = 1 + 0.22 * (hash2i(Math.round(x * 1000), Math.round(z * 1000), t + 7) - 0.5);
+      pa.setXYZ(v, x * j, y - (rr > r * 0.8 ? 0.03 : 0) + y0 + hgt / 2, z * j); // the rim droops a little
+    }
+    parts.push(cone);
+  }
+  const geo = mergeGeometries(parts);
+  geo.computeVertexNormals();
+  const pa = geo.attributes.position, na = geo.attributes.normal, tv = trunk.attributes.position.count;
+  const col = new Float32Array(pa.count * 3), n3 = new V3(), o3 = new V3();
+  for (let k = 0; k < pa.count; k++) {
+    if (k < tv) { col.set([0.05, 0.035, 0.025], k * 3); continue; }
+    o3.set(pa.getX(k), 0.25, pa.getZ(k)).normalize();
+    n3.set(na.getX(k), na.getY(k), na.getZ(k)).lerp(o3, 0.5).normalize();
+    na.setXYZ(k, n3.x, n3.y, n3.z);
+    const sh = 0.6 + 0.55 * clamp((pa.getY(k) - 0.1) / 0.9, 0, 1);
+    col.set([0.022 * sh, 0.05 * sh, 0.03 * sh], k * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return geo;
+}
 
 // The close-up version of a woods tree, in the same unit space as blobTree: a trunk with a few limbs,
 // and leaf cards from the swing tree's atlas scattered over the crown's lumps.
@@ -2511,6 +2773,7 @@ function fieldEdge(x, z) {
   const hedge = hash2i(lo ? a1 * 131 + b1 : a2 * 131 + b2, lo ? a2 * 137 + b2 : a1 * 137 + b1, 73) < 0.55;
   return { d: (Math.sqrt(d2) - Math.sqrt(d1)) * 0.5, hedge };
 }
+const MC = new Float32Array(3);
 function makeForestTile(i, j) {
   const r = mulberry32(Math.floor(hash2i(i, j, 3131) * 4294967296));
   const x0 = i * FT, z0 = j * FT, trees = [], coll = [], shrubs = [];
@@ -2519,19 +2782,40 @@ function makeForestTile(i, j) {
   // Trees are kept out of water. For the lakes the world always had, a wet spot is skipped before its
   // remaining draws (as it always was); for newer lakes and ponds the draws are made and the tree then
   // dropped, so the rest of the tile comes out exactly as before.
-  const wetAt = (x, z, h) => { const L = lakeAt(x, z); return !L || L.wl - h < -0.6 ? 0 : L.home || L.legacy ? 1 : 2; };
+  const wetAt = (x, z, h) => {
+    const L = lakeAt(x, z);
+    if (L && L.wl - h >= -0.6) return L.home || L.legacy ? 1 : 2;
+    if (runningWater(x, z).wl - h > -0.5) return 2; // rivers and streams: drawn, then dropped
+    if (h > 300 && heroShade(x, z) < 1) { // the treeline, and no trees on bare rock (the meadow view keeps its hilltop trees)
+      const tl = TREELINE(x, z) + 50 * nM3(x * 0.02, z * 0.02);
+      if (h > tl) return 2;
+      const nx = heightAt(x - 3, z) - heightAt(x + 3, z), nz = heightAt(x, z - 3) - heightAt(x, z + 3);
+      if (mountainCover(x, z, h, 6 / Math.hypot(nx, 6, nz), MC, 0)[1] > 0.5) return 2;
+    }
+    return 0;
+  };
   let skip = false;
   const put = (t) => { if (!skip) trees.push(t); };
   const tint = (k) => { const t = lerp(0.75, 1.3, r()); return [t * lerp(0.9, 1.25, r()) * k, t, t * lerp(0.75, 1.0, r())]; };
   const G = 23, cell = FT / G;
+  // up in the mountains: a belt of pine forest below the treeline
+  const alpTile = alpineMask(x0 + FT / 2, z0 + FT / 2) > 0 || alpineMask(x0, z0) > 0 || alpineMask(x0 + FT, z0 + FT) > 0;
   for (let gx = 0; gx < G; gx++) for (let gz = 0; gz < G; gz++) {
     const x = x0 + (gx + r()) * cell, z = z0 + (gz + r()) * cell, keep = r(), rank = r();
-    const w = woodsMask(x, z) * away(x, z);
+    let w = woodsMask(x, z) * away(x, z), hA = null, pineW = 0;
+    if (alpTile) {
+      const am = alpineMask(x, z);
+      if (am > 0) {
+        hA = heightAt(x, z);
+        pineW = am * smooth(100, 320, hA);
+        w = Math.max(w, pineW * 0.6 * smooth(-0.1, 0.25, nM3(x * 0.004 + 3.3, z * 0.004 - 2.2)) * (1 - smooth(TREELINE(x, z) - 160, TREELINE(x, z), hA)));
+      }
+    }
     if (keep >= w) continue;
-    const h = heightAt(x, z), wet = wetAt(x, z, h);
+    const h = hA ?? heightAt(x, z), wet = wetAt(x, z, h);
     if (wet === 1) continue;
     skip = wet === 2;
-    const k = r(), kind = k < 0.55 ? 'broad' : k < 0.85 ? 'oval' : 'poplar';
+    const k = r(), kind = k < pineW ? 'pine' : k < 0.55 ? 'broad' : k < 0.85 ? 'oval' : 'poplar';
     const sc = kind === 'poplar' ? lerp(11, 17, r()) : lerp(9, 17, r()), wd = sc * lerp(0.8, 1.25, r());
     put({ kind, x, y: h - 0.4, z, rot: r() * TAU, sx: wd, sy: sc, sz: wd * lerp(0.85, 1.15, r()), col: tint(1), s: sc, rank });
   }
@@ -2578,16 +2862,258 @@ function makeForestTile(i, j) {
     }
   }
   skip = false;
+  // now and then the remains of an old building; trees that stood in it are taken out
+  const ruin = ruinSite(i, j);
+  if (ruin) for (let k = trees.length - 1; k >= 0; k--) if (Math.hypot(trees[k].x - ruin.x, trees[k].z - ruin.z) < ruin.R + 2.5) trees.splice(k, 1);
   const home = homeForest.get(ftKey(i, j));
   if (home) trees.push(...home);
   for (const t of trees) {
+    if (t.kind === 'pine') { t.sx *= 0.8; t.sz *= 0.8; t.sy *= 1.15; t.col = [t.col[1] * 0.95, t.col[1], t.col[1] * 0.95]; }
     if (t.kind === 'shrub') { coll.push([t.x, t.z, t.s * 0.5]); shrubs.push([t.x, t.z, t.s * 0.62]); }
     else if (t.kind === 'rock') { coll.push([t.x, t.z, Math.max(t.sx, t.sz) * 0.8]); shrubs.push([t.x, t.z, Math.max(t.sx, t.sz) + 0.2]); }
     else coll.push([t.x, t.z, 0.04 * (t.kind === 'far' ? t.s * 0.6 : t.s) + 0.15]);
   }
   if (i === 0 && j === -1) coll.push([0.05, -0.05, 0.8]); // the swing tree's trunk
+  if (ruin) for (const c of ruin.coll) { coll.push(c); shrubs.push([c[0], c[1], c[2] + 0.3]); }
   trees.sort((a, b) => a.rank - b.rank);
-  return { trees, coll, shrubs };
+  return { trees, coll, shrubs, ruin };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Ruins                                                              */
+/* ------------------------------------------------------------------ */
+// About one forest tile in seven holds a ruin, on level, dry ground below the snow, away from home
+// and out of the meadow view. Each is a list of stone blocks and drums (local to its centre) that
+// both its mesh and its colliders come from. Some stones carry runes that glow at night.
+const RUIN_KINDS = ['chapel', 'tower', 'temple', 'circle', 'arch'];
+function ruinSite(i, j) {
+  const rr = mulberry32(Math.floor(hash2i(i, j, 5151) * 4294967296));
+  if (rr() > 0.25) return null;
+  const x = (i + 0.2 + 0.6 * rr()) * FT, z = (j + 0.2 + 0.6 * rr()) * FT;
+  if (Math.hypot(x - HOME_GRASS.x, z - HOME_GRASS.z) < 420 || heroShade(x, z) > 0) return null;
+  const kind = RUIN_KINDS[Math.floor(rr() * RUIN_KINDS.length)], rot = rr() * TAU;
+  const R = kind === 'chapel' ? 8 : kind === 'tower' ? 6 : kind === 'temple' ? 10 : kind === 'circle' ? 10 : 6;
+  let lo = Infinity, hi = -Infinity;
+  for (let k = 0; k <= 12; k++) {
+    const a = (k / 12) * TAU, rad = k === 12 ? 0 : R, px = x + Math.cos(a) * rad, pz = z + Math.sin(a) * rad;
+    const h = heightAt(px, pz);
+    if (waterDepth(px, pz) > -0.4) return null;
+    lo = Math.min(lo, h); hi = Math.max(hi, h);
+  }
+  if (hi - lo > 2.6 + R * 0.12 || hi > snowLine(x, z) - 120) return null;
+  const site = { x, z, kind, rot, R, y0: lo, pieces: [], coll: [] };
+  ruinLayout(site, mulberry32(Math.floor(rr() * 4294967296)));
+  // colliders: rows of circles along every standing piece
+  const c = Math.cos(rot), s = Math.sin(rot);
+  for (const p of site.pieces) {
+    if (p.lying || p.h < 0.7) continue;
+    const long = Math.max(p.w, p.d), short = Math.min(p.w, p.d), n = Math.max(1, Math.round(long / 0.8));
+    const ax = p.w >= p.d ? Math.cos(p.ry) : -Math.sin(p.ry), az = p.w >= p.d ? -Math.sin(p.ry) : -Math.cos(p.ry);
+    for (let k = 0; k < n; k++) {
+      const t = n === 1 ? 0 : (k / (n - 1) - 0.5) * (long - short);
+      const lx = p.x + ax * t, lz = p.z + az * t;
+      site.coll.push([x + lx * c - lz * s, z + lx * s + lz * c, short / 2 + 0.05]);
+    }
+  }
+  return site;
+}
+function ruinLayout(site, r) {
+  const P = site.pieces, R = (a, b) => a + (b - a) * r();
+  const block = (o) => P.push({ w: 1, h: 1, d: 1, x: 0, z: 0, y: 0, ry: 0, tx: 0, tz: 0, cyl: false, lying: false, rune: 0, tone: R(0.82, 1.15), ...o });
+  const rubble = (n, rad) => {
+    for (let k = 0; k < n; k++) {
+      const a = r() * TAU, d = rad * Math.sqrt(r()), w = R(0.35, 0.8);
+      block({ w, h: w * R(0.5, 0.8), d: w * R(0.6, 1.1), x: Math.cos(a) * d, z: Math.sin(a) * d, ry: r() * TAU, tx: R(-0.3, 0.3), tz: R(-0.3, 0.3), y: -0.15, lying: true });
+    }
+  };
+  // a wall from (x0,z0) to (x1,z1), built of short sections with a broken top
+  const wall = (x0, z0, x1, z1, H, th, gapAt = -1, gapW = 0) => {
+    const L = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.round(L / 0.62)), ry = -Math.atan2(z1 - z0, x1 - x0);
+    let hh = H * R(0.6, 1), dh = 0;
+    for (let k = 0; k < n; k++) {
+      const t0 = k / n, t1 = (k + 1) / n, tm = (t0 + t1) / 2;
+      if (gapAt >= 0 && Math.abs(tm * L - gapAt) < gapW / 2) { hh = Math.max(hh, H * 0.7); continue; }
+      const end = Math.min(tm, 1 - tm) * L < 0.9; // corners stand taller
+      dh = dh * 0.6 + R(-0.13, 0.12) * H;          // the top crumbles in runs, not at random
+      hh = clamp(hh + dh, 0.2 * H, H);
+      const h = end ? Math.max(hh, H * R(0.8, 1)) : r() < 0.06 ? R(0.3, 0.8) : hh;
+      block({ w: L / n + 0.01, h: h + R(-0.08, 0.08), d: th, x: lerp(x0, x1, tm), z: lerp(z0, z1, tm), ry, y: -0.3, tone: R(0.92, 1.06), rune: r() < 0.05 ? 1 : 0 });
+    }
+  };
+  if (site.kind === 'chapel') {
+    const L = R(9, 13), W = R(5.5, 7.5), H = R(3.6, 6), th = 0.8;
+    wall(-L / 2, -W / 2, L / 2, -W / 2, H, th);
+    wall(-L / 2, W / 2, L / 2, W / 2, H, th);
+    wall(-L / 2, -W / 2, -L / 2, W / 2, H, th, W / 2, 1.7); // the doorway
+    wall(L / 2, -W / 2, L / 2, W / 2, H * 1.35, th);       // the east gable stands tallest
+    block({ w: 1.2, h: 0.9, d: 2.2, x: L / 2 - 1.6, z: 0, y: -0.2, rune: 2, tone: 0.9 });  // the altar
+    rubble(Math.round(R(10, 18)), site.R);
+  } else if (site.kind === 'tower') {
+    const Rt = R(3, 4.3), H = R(6, 11), n = 26, door = Math.floor(r() * n);
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * TAU, prof = 0.55 + 0.45 * Math.cos(a * 1 + R(-0.3, 0.3)) * 0.5 + 0.25 * Math.sin(a * 3 + 1);
+      const h = k === door || k === (door + 1) % n ? 0.4 : H * clamp(prof + R(-0.06, 0.06), 0.18, 1);
+      block({ w: (TAU * Rt) / n + 0.12, h, d: 0.95, x: Math.cos(a) * Rt, z: Math.sin(a) * Rt, ry: -a - Math.PI / 2, y: -0.3, rune: k === (door + 2) % n || k === (door + n - 1) % n ? 1 : 0, tone: R(0.92, 1.06) });
+    }
+    rubble(Math.round(R(12, 20)), site.R);
+  } else if (site.kind === 'temple') {
+    const n = 4 + Math.floor(r() * 3), sp = R(2.4, 3), W = R(5.5, 7), H = R(4.2, 5.4), L = (n - 1) * sp;
+    block({ w: L + 3, h: 0.9, d: W + 2.6, y: -0.5, tone: 0.95 });                       // the platform
+    const standing = [];
+    for (const side of [-1, 1]) for (let k = 0; k < n; k++) {
+      const cx = -L / 2 + k * sp, cz = side * W / 2, roll = r();
+      if (roll < 0.25) { // fallen: drums lying in a line
+        const a = r() * TAU;
+        for (let q = 0; q < 3; q++) block({ cyl: true, w: 0.72, d: 0.72, h: H / 3 - 0.08, x: cx + Math.cos(a) * (q * H / 3 + 1.2), z: cz + Math.sin(a) * (q * H / 3 + 1.2), ry: -a, y: 0.05, lying: true, tz: Math.PI / 2, tone: R(0.9, 1.1) });
+      } else {
+        const h = roll < 0.6 ? H * R(0.3, 0.8) : H;
+        block({ w: 1.0, h: 0.35, d: 1.0, x: cx, z: cz, y: 0.35 });
+        block({ cyl: true, w: 0.72, d: 0.72, h, x: cx, z: cz, y: 0.6, rune: r() < 0.3 ? 1 : 0, tone: R(0.95, 1.12) });
+        if (h === H) { block({ w: 1.0, h: 0.35, d: 1.0, x: cx, z: cz, y: 0.6 + H }); standing.push([k, side]); }
+      }
+    }
+    for (const [k, side] of standing) if (standing.some(([k2, s2]) => k2 === k + 1 && s2 === side) && r() < 0.7)
+      block({ w: sp + 1, h: 0.6, d: 0.9, x: -L / 2 + (k + 0.5) * sp, z: side * W / 2, y: 0.95 + H, tone: 1.05 });
+    rubble(Math.round(R(6, 12)), site.R);
+  } else if (site.kind === 'circle') {
+    const n = 9 + Math.floor(r() * 5), rad = R(6, 8.5);
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * TAU + R(-0.1, 0.1), fall = r() < 0.18, h = R(2.2, 3.6);
+      if (fall) block({ w: 1.0, h: 0.55, d: h, x: Math.cos(a) * (rad + 1), z: Math.sin(a) * (rad + 1), ry: -a + R(-0.4, 0.4), y: -0.15, lying: true, rune: 1, tone: R(0.75, 1) });
+      else block({ w: R(0.8, 1.2), h, d: R(0.45, 0.65), x: Math.cos(a) * rad, z: Math.sin(a) * rad, ry: -a + Math.PI / 2, tx: R(-0.12, 0.12), tz: R(-0.06, 0.06), y: -0.5, rune: 1, tone: R(0.7, 0.95) });
+    }
+    block({ w: 2.2, h: 0.7, d: 1.3, ry: r() * TAU, y: -0.2, rune: 2, tone: 0.8 }); // the altar stone
+  } else {
+    const gap = R(2.6, 3.4), H = R(3.6, 4.6), pw = 1.1;
+    for (const sx of [-1, 1]) {
+      block({ w: pw, h: H, d: pw, x: sx * (gap / 2 + pw / 2), y: -0.3, rune: 1 });
+      wall(sx * (gap / 2 + pw), 0, sx * (gap / 2 + pw + R(3, 6)), 0, H * 0.8, 0.8);
+    }
+    const ra = gap / 2 + pw / 2, nv = 9;
+    for (let k = 0; k < nv; k++) {
+      const a = Math.PI * (k + 0.5) / nv;
+      if (r() < 0.1 && k !== 4) continue; // a stone has fallen
+      block({ w: 0.55, h: 0.85, d: pw, x: Math.cos(a) * ra, z: 0, y: H - 0.3 + Math.sin(a) * ra - 0.42, tz: a - Math.PI / 2, rune: k === 4 ? 1 : 0, tone: R(0.9, 1.1) });
+    }
+    rubble(Math.round(R(8, 14)), site.R);
+  }
+}
+// One mesh per ruin: boxes and drums. Stone colour, coursing, stains and moss are drawn in the shader
+// (buildRuins); the geometry carries each piece's tone, its height above the ground and whether it is laid
+// in courses (walls) or a single stone (pillars, standing stones, rubble).
+function ruinGeo(site) {
+  const parts = [], c = Math.cos(site.rot), s = Math.sin(site.rot), m = new THREE.Matrix4(), e = new THREE.Euler(0, 0, 0, 'YXZ'), q = new THREE.Quaternion(), v = new V3(), sc = new V3(1, 1, 1);
+  const base = new THREE.Color().setRGB(0.4, 0.38, 0.345, THREE.SRGBColorSpace), warm = new THREE.Color().setRGB(0.43, 0.39, 0.33, THREE.SRGBColorSpace), cc = new THREE.Color();
+  const warmth = hash2i(Math.round(site.x), Math.round(site.z), 91);
+  for (const p of site.pieces) {
+    const g = (p.cyl ? new THREE.CylinderGeometry(p.w / 2, p.w / 2 * 1.04, p.h, 10, 1) : new THREE.BoxGeometry(p.w, p.h, p.d)).toNonIndexed();
+    g.deleteAttribute('uv');
+    const wx = site.x + p.x * c - p.z * s, wz = site.z + p.x * s + p.z * c;
+    const gy = heightAt(wx, wz);
+    e.set(p.tx, site.rot * -1 + p.ry, p.tz);
+    // y is the bottom above the ground here (lying pieces: their centre sits about half their thickness up)
+    const yc = p.lying ? gy + (p.cyl ? p.w / 2 : p.h / 2) + p.y : gy + p.y + p.h / 2;
+    m.compose(v.set(wx, yc, wz), q.setFromEuler(e), sc);
+    g.applyMatrix4(m);
+    const pa = g.attributes.position, n = pa.count, col = new Float32Array(n * 3), info = new Float32Array(n * 3);
+    cc.copy(base).lerp(warm, warmth).multiplyScalar(p.tone);
+    // walls are coursed; single stones are not; a rune band sits at eye height on tall stones, anywhere on low ones
+    const coursed = !p.cyl && !p.lying && p.d < 1.05 && p.w < 1.6 && p.h > 1 && p.rune === 0 ? 1 : 0, rune = p.rune === 0 ? 0 : p.h < 1.6 || p.rune === 2 ? 2 : 1;
+    for (let k = 0; k < n; k++) {
+      col.set([cc.r, cc.g, cc.b], k * 3);
+      info.set([pa.getY(k) - heightAt(pa.getX(k), pa.getZ(k)), rune, coursed], k * 3);
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.setAttribute('aInfo', new THREE.BufferAttribute(info, 3));
+    parts.push(g);
+  }
+  const geo = mergeGeometries(parts);
+  geo.computeBoundingSphere();
+  return geo;
+}
+function buildRuins() {
+  const group = new THREE.Group();
+  const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+    key: 'ruins', light: true,
+    uniforms: { uWrap: { value: 0.2 }, uTrans: { value: 0 }, uTransCol: { value: new THREE.Color(1, 1, 1) } },
+    vPars: 'attribute vec3 aInfo; varying vec3 vInfo; varying vec3 vWN;',
+    vBegin: 'vInfo = aInfo; vWN = normalize((modelMatrix * vec4(normal, 0.0)).xyz);',
+    fPars: 'varying vec3 vInfo; varying vec3 vWN;',
+    fColor: /* glsl */`
+      vec3 wn = normalize(vWN);
+      float upright = 1.0 - smoothstep(0.5, 0.8, abs(wn.y));
+      vec2 q = abs(wn.x) > abs(wn.z) ? vWorldPos.zy : vWorldPos.xy;
+      if (upright < 0.5) q = vWorldPos.xz;
+      // courses of squared blocks on walls, with a little give in every joint
+      float course = floor(q.y / 0.44);
+      float bx = q.x / 0.8 + 0.5 * mod(course, 2.0) + 0.27 * hash12(vec2(course, 4.1));
+      vec2 cell = vec2(floor(bx), course);
+      float bh = hash12(cell * 1.37 + 7.3);
+      vec2 j = vec2(fract(bx), fract(q.y / 0.44));
+      float mortar = (1.0 - smoothstep(0.0, 0.05, j.x) * smoothstep(1.0, 0.95, j.x) * smoothstep(0.0, 0.07, j.y) * smoothstep(1.0, 0.93, j.y)) * vInfo.z * upright;
+      float grain = vnoise(q * 5.3) * 0.6 + vnoise(q * 17.0) * 0.4;
+      float blotch = vnoise(vWorldPos.xz * 0.9 + vWorldPos.y * 0.7);
+      vec3 stone = vColor * (0.86 + 0.26 * mix(0.5, bh, vInfo.z) + 0.18 * (grain - 0.5));
+      stone *= 1.0 - 0.45 * mortar;
+      // rain stains running down, lichen spots, moss on tops and around the foot
+      float streak = vnoise(vec2(q.x * 3.1, q.y * 0.25)) * upright;
+      stone *= 1.0 - 0.22 * smoothstep(0.45, 0.85, streak);
+      float lich = smoothstep(0.8, 0.86, vnoise(q * 8.0 + 9.1)) * upright;
+      stone = mix(stone, vec3(0.46, 0.46, 0.3), lich * 0.16);
+      float moss = (1.0 - smoothstep(0.0, 0.5 + 0.7 * blotch, vInfo.x)) * 0.8                // creeping up from the ground
+                 + smoothstep(0.55, 0.95, wn.y) * smoothstep(0.3, 0.6, blotch) * 0.9         // on the tops
+                 + smoothstep(0.66, 0.95, blotch) * upright * 0.3 * smoothstep(0.4, 0.7, streak + 0.2);
+      stone = mix(stone, mix(vec3(0.16, 0.19, 0.08), vec3(0.24, 0.26, 0.11), grain), clamp(moss * (0.75 + 0.25 * grain), 0.0, 0.85));
+      diffuseColor.rgb *= stone;
+      // runes: carved glyphs on rune stones, glowing after dark (a band at eye height on tall stones)
+      if (vInfo.y > 0.5 && uWispOn > 0.0 && upright > 0.5) {
+        vec2 rq = q * vec2(1.35, 1.1);
+        vec2 rc = floor(rq), f = fract(rq) - 0.5;
+        float band = vInfo.y > 1.5 ? 1.0 : step(0.9, vInfo.x) * step(vInfo.x, 1.9) * step(abs(f.y), 0.5);
+        if (vInfo.y < 1.5) { rq.y = (vInfo.x - 1.4) * 1.1; rc.y = 0.0; f.y = rq.y; }
+        float hs = hash12(rc * 1.7 + 3.1), g = 0.0, w = 0.06;
+        if (hs > 0.2) {
+          if (fract(hs * 7.0) > 0.35) g = max(g, 1.0 - smoothstep(w, w + 0.05, abs(f.x - 0.12 * f.y)));
+          if (fract(hs * 13.0) > 0.5) g = max(g, (1.0 - smoothstep(w, w + 0.05, abs(f.x + f.y * 0.8))) * step(abs(f.x), 0.3));
+          if (fract(hs * 23.0) > 0.5) g = max(g, (1.0 - smoothstep(w, w + 0.05, abs(f.y - 0.2 * sign(hs - 0.6)))) * step(abs(f.x), 0.28));
+          if (fract(hs * 31.0) > 0.6) g = max(g, 1.0 - smoothstep(w, w + 0.05, abs(length(f - vec2(0.0, 0.1)) - 0.2)));
+          g *= step(abs(f.y), 0.4) * step(abs(f.x), 0.38) * band;
+        }
+        float pulse = 0.6 + 0.4 * sin(uTime * 0.8 + hs * 6.0 + vWorldPos.x * 0.15 + vWorldPos.z * 0.1);
+        diffuseColor.rgb *= 1.0 - 0.5 * g;
+        totalEmissiveRadiance += vec3(0.12, 0.8, 0.68) * g * pulse * uWispOn * 1.3;
+      }`,
+  });
+  const live = new Map(), last = new V3(1e9, 0, 1e9);
+  let want = [], tick = 0;
+  const RANGE = isMobile ? 900 : 1400;
+  function update(cam, budget = 1) {
+    // forest tiles (which hold the sites) keep arriving as you go, so look again now and then
+    if (++tick > 45 || budget > 1 || Math.hypot(cam.x - last.x, cam.z - last.z) > 25) {
+      last.copy(cam); tick = 0;
+      want = [];
+      const span = Math.ceil(RANGE / FT);
+      for (let i = Math.floor(cam.x / FT) - span; i <= Math.floor(cam.x / FT) + span; i++)
+        for (let j = Math.floor(cam.z / FT) - span; j <= Math.floor(cam.z / FT) + span; j++) {
+          const t = forestTiles.get(ftKey(i, j));
+          if (t && t.ruin && Math.hypot(t.ruin.x - cam.x, t.ruin.z - cam.z) < RANGE) want.push(t.ruin);
+        }
+      for (const [site, mesh] of live) if (!want.includes(site)) { group.remove(mesh); mesh.geometry.dispose(); live.delete(site); }
+    }
+    let made = 0;
+    for (const site of want) {
+      const mesh = live.get(site);
+      if (mesh) { mesh.castShadow = Math.hypot(site.x - cam.x, site.z - cam.z) < 150; continue; }
+      if (made++ >= budget) continue;
+      const m = new THREE.Mesh(ruinGeo(site), mat);
+      m.receiveShadow = true;
+      m.userData.site = site;
+      live.set(site, m); group.add(m);
+    }
+  }
+  // the ruins within reach of a point (the wisps like them)
+  const near = (x, z, r) => want.filter((s) => Math.hypot(s.x - x, s.z - z) < r);
+  return { group, update, near, count: () => live.size };
 }
 function forestTile(i, j) {
   const key = ftKey(i, j);
@@ -2658,8 +3184,10 @@ function buildForest(homeList, leafTex) {
     shrubFar: blobTree(mulberry32(45), { trunkH: 0.1, cy: 0.42, rx: 0.4, ry: 0.3, lumps: 5, r0: 0.16, r1: 0.22, detail: 0 }),
   };
   for (const k in shapes) shapes[k] = mergeVertices(shapes[k]);
+  shapes.pine = pineGeo(mulberry32(46), 6, 9);
+  shapes.pineFar = pineGeo(mulberry32(47), 3, 5);
   shapes.rock = rockGeo();
-  const caps = { broad: 6000, oval: 4000, poplar: 2600, far: 30000, shrub: 3000, tiny: 30000, shrubFar: 12000, rock: 5000 };
+  const caps = { broad: 6000, oval: 4000, poplar: 2600, far: 30000, shrub: 3000, tiny: 30000, shrubFar: 12000, rock: 5000, pine: 6000, pineFar: 30000 };
   const group = new THREE.Group();
   const bins = {};
   for (const k in shapes) {
@@ -2740,7 +3268,7 @@ function buildForest(homeList, leafTex) {
   // leafy, shadow-casting or plain shapes by distance; everything beyond, thousands of distant
   // trees, is redone only when the anchor moves on (every 150 m), once its tiles are all made.
   const farBins = {};
-  for (const k of ['broad', 'oval', 'poplar', 'far', 'tiny', 'shrubFar']) {
+  for (const k of ['broad', 'oval', 'poplar', 'far', 'tiny', 'shrubFar', 'pineFar']) {
     const mesh = new THREE.InstancedMesh(shapes[k], k === 'shrubFar' ? shrubMat : treeMat, caps[k]);
     mesh.setColorAt(0, new THREE.Color()); mesh.count = 0;
     group.add(mesh);
@@ -2805,6 +3333,7 @@ function buildForest(homeList, leafTex) {
         const d = Math.sqrt(d2);
         if (t.kind === 'shrub') { if (d < 1100 && t.rank < 0.7) write(farBins.shrubFar, t, 1); continue; }
         if (t.home) { write(farBins[t.kind], t, 1); continue; }
+        if (t.kind === 'pine') { if (t.rank < (d < 1500 ? 0.7 : 0.4)) write(farBins.pineFar, t, 1); continue; }
         if (d < 1500) { if (t.rank < 0.7) write(farBins.far, t, 1.15); }
         else if (t.rank < 0.4) write(farBins.tiny, t, 1.45);
       }
@@ -2836,6 +3365,7 @@ function buildForest(homeList, leafTex) {
             continue;
           }
           if (t.home && t.kind === 'far') { if (d < NEAR) leafy(t, d, 0.62, 'broad'); else write(d < 45 ? bins.broad.cast : bins.broad.main, t, 0.62); continue; }
+          if (t.kind === 'pine') { write(d < 45 ? bins.pine.cast : d < 900 ? bins.pine.main : bins.pineFar.main, t, 1); continue; }
           if (d < NEAR) leafy(t, d, 1);
           else write(d < 45 ? bins[t.kind].cast : bins[t.kind].main, t, 1);
         }
@@ -2884,14 +3414,21 @@ attribute float aDepth;
 varying vec4 vUvR;
 varying vec3 vWP;
 varying float vDepth;
+#ifdef FLOW
+attribute vec3 aFlow;
+varying vec3 vFlow;
+#endif
 void main() {
   vUvR = textureMatrix * vec4(position, 1.0);
   vec4 wp = modelMatrix * vec4(position, 1.0);
   vWP = wp.xyz;
   vDepth = aDepth;
+#ifdef FLOW
+  vFlow = aFlow;
+#endif
   gl_Position = projectionMatrix * viewMatrix * wp;
 }`;
-const WATER_F = GLSL_COMMON + GLSL_ATMO + /* glsl */`
+const WATER_F = GLSL_COMMON + GLSL_ATMO + WISP_GLSL + /* glsl */`
 uniform sampler2D tDiffuse;
 uniform vec4 uRip[10];
 uniform vec3 uWaterLight;
@@ -2906,14 +3443,13 @@ vec3 vnoiseD(vec2 p) {
   float k1 = b - a, k2 = c - a, k4 = a - b - c + d;
   return vec3(a + k1 * u.x + k2 * u.y + k4 * u.x * u.y, du * vec2(k1 + k4 * u.y, k2 + k4 * u.x));
 }
-void main() {
-  vec3 toCam = cameraPosition - vWP;
-  float dist = length(toCam);
-  vec3 V = toCam / dist;
-  // wind ripples: a few octaves of drifting noise, calmer in the distance to avoid shimmer
-  vec2 p = vWP.xz;
+#ifdef FLOW
+varying vec3 vFlow;
+#endif
+// wind ripples: a few octaves of drifting noise
+vec2 windRipples(vec2 p, float amp) {
   vec2 grad = vec2(0.0);
-  float amp = 0.075 * (0.2 + uWind * 0.85), fr = 0.5;
+  float fr = 0.5;
   vec2 wdir = vec2(0.96, 0.29);
   mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
   for (int i = 0; i < 5; i++) {
@@ -2922,6 +3458,23 @@ void main() {
     p = rot * p; wdir = rot * wdir;
     fr *= 2.07; amp *= 0.5;
   }
+  return grad;
+}
+void main() {
+  vec3 toCam = cameraPosition - vWP;
+  float dist = length(toCam);
+  vec3 V = toCam / dist;
+  // calmer in the distance to avoid shimmer
+#ifdef FLOW
+  // running water: the ripples are carried downstream, in two staggered phases so they never stretch
+  vec2 fl = vFlow.xy;
+  float ph = uTime * 0.22, t1 = fract(ph), t2 = fract(ph + 0.5);
+  float amp0 = 0.06 + 0.1 * vFlow.z;
+  vec2 g1 = windRipples(vWP.xz * 1.3 - fl * t1 * 4.5, amp0), g2 = windRipples(vWP.xz * 1.3 - fl * t2 * 4.5 + 17.3, amp0);
+  vec2 grad = mix(g1, g2, abs(1.0 - 2.0 * t1)) * 1.3;
+#else
+  vec2 grad = windRipples(vWP.xz, 0.075 * (0.2 + uWind * 0.85));
+#endif
   grad *= 1.0 - 0.8 * smoothstep(20.0, 150.0, dist);
   // rings from swimmers, paws and rising fish
   for (int i = 0; i < 10; i++) {
@@ -2966,6 +3519,20 @@ void main() {
   float dA = 1.0 - exp(-max(vDepth, 0.0) * 1.25 / max(cosT, 0.15));
   float a = F + (1.0 - F) * dA;
   vec3 col = F * refl + (1.0 - F) * dA * body + spec;
+  if (uWispOn > 0.0) { // wisps mirrored in the water, and a glow on it under them
+    for (int i = 0; i < NW; i++) {
+      vec4 w = uWispP[i];
+      vec3 d = w.xyz - vWP;
+      float dd = dot(d, d), m = max(dot(Rv, d * inversesqrt(dd + 1e-4)), 0.0);
+      vec3 g = uWispC[i] * w.w * (pow(m, 600.0) * 6.0 + pow(m, 40.0) * 0.12 + 0.35 / (1.0 + dd * 0.4));
+      col += g; a = max(a, min(dot(g, vec3(0.33)), 1.0));
+    }
+  }
+#ifdef FLOW
+  // broken water over the stones where a stream runs fast and shallow
+  float foam = vFlow.z * smoothstep(0.45, 0.8, vnoise(vWP.xz * 3.0 - vFlow.xy * uTime * 1.7) * 0.6 + vnoise(vWP.xz * 7.0 - vFlow.xy * uTime * 2.3) * 0.4) * (1.0 - smoothstep(0.1, 0.6, vDepth));
+  col += uWaterLight * 0.06 * foam + uLightCol * 0.05 * foam; a = max(a, foam * 0.8);
+#endif
   float shore = smoothstep(0.0, 0.07, vDepth);
   a = clamp(a * shore, 0.0, 1.0);
   col *= shore;
@@ -3055,6 +3622,113 @@ function buildWorldLakes(mirror) {
     setMirror(nearestD < 700 ? nearest : null);
   }
   return { group, update, nearest: () => nearest, nearestDist: () => nearestD, count: () => live.size };
+}
+
+// Rivers and streams: water surfaces made in tiles around the camera. Close by, 32 m tiles at 1 m
+// (streams and rivers); further out, 128 m tiles at 4 m (rivers only, streams are too thin to see).
+// A coarse tile hands over to its sixteen fine ones once they are all made, so they never overlap.
+function buildRunningWater() {
+  const group = new THREE.Group();
+  const mat = new THREE.ShaderMaterial({
+    name: 'RunningWater', vertexShader: WATER_V, fragmentShader: WATER_F, defines: { NO_REFLECT: '', FLOW: '' },
+    uniforms: { ...U, ...WU, tDiffuse: { value: null }, textureMatrix: { value: new THREE.Matrix4() } },
+    transparent: true, depthWrite: false,
+    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+  });
+  const BIG = 128, FINE = 32, NEAR_R = isMobile ? 150 : 230, FAR_R = Math.min(Q.woods, 2400);
+  // quick test: could running water be anywhere in this square?
+  function maybeWet(x0, z0, S, streams) {
+    const n = 5;
+    for (let a = 0; a <= n; a++) for (let b = 0; b <= n; b++) {
+      const x = x0 + (a / n) * S, z = z0 + (b / n) * S;
+      if (streams && Math.abs(streamF(x, z)) < 0.03 + 0.0012 * S) return true;
+      if (Math.hypot(x - HOME_C.x, z - HOME_C.z) > HOME_R0 && Math.abs(valleyF(x, z)) < 0.028 + 0.0005 * S) return true;
+    }
+    return false;
+  }
+  function makeGeo(x0, z0, S, step, streams) {
+    if (!maybeWet(x0, z0, S, streams)) return null;
+    const n = S / step, N1 = n + 1, pos = new Float32Array(N1 * N1 * 3), dep = new Float32Array(N1 * N1), flow = new Float32Array(N1 * N1 * 3);
+    let any = false;
+    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+      const v = j * N1 + i, x = x0 + i * step, z = z0 + j * step, h = heightAt(x, z);
+      const W = runningWater(x, z, true);
+      const ok = W.kind === 2 || (streams && W.kind === 1);
+      pos[v * 3] = i * step; pos[v * 3 + 2] = j * step;
+      if (ok) {
+        pos[v * 3 + 1] = W.wl; dep[v] = W.wl - h;
+        flow[v * 3] = W.tx * W.speed; flow[v * 3 + 1] = W.tz * W.speed; flow[v * 3 + 2] = W.kind === 1 ? clamp((W.speed - 0.7) / 1.0, 0, 1) : 0;
+        if (dep[v] > 0) any = true;
+      } else { pos[v * 3 + 1] = h - 0.6; dep[v] = -1; }
+    }
+    if (!any) return null;
+    const idx = [];
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const a = j * N1 + i, b = a + 1, c = a + N1, d = c + 1;
+      if (Math.max(dep[a], dep[b], dep[c]) > -0.02) idx.push(a, c, b);
+      if (Math.max(dep[b], dep[c], dep[d]) > -0.02) idx.push(b, c, d);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('aDepth', new THREE.BufferAttribute(dep, 1));
+    g.setAttribute('aFlow', new THREE.BufferAttribute(flow, 3));
+    g.setIndex(idx);
+    g.computeBoundingSphere();
+    return g;
+  }
+  const tiles = new Map(); // big tile key -> { i, j, coarse: mesh|null|undefined, fine: Map|null, want: 'coarse'|'fine' }
+  const queue = [], last = new V3(1e9, 0, 1e9);
+  const add = (g, x0, z0) => { if (!g) return null; const m = new THREE.Mesh(g, mat); m.position.set(x0, 0, z0); m.renderOrder = 1; m.matrixAutoUpdate = false; m.updateMatrix(); return m; };
+  const drop = (m) => { if (m) { group.remove(m); m.geometry.dispose(); } };
+  function update(cam, budgetMs = 2) {
+    if (Math.hypot(cam.x - last.x, cam.z - last.z) > 12) {
+      last.copy(cam);
+      const span = Math.ceil(FAR_R / BIG) + 1, ci = Math.floor(cam.x / BIG), cj = Math.floor(cam.z / BIG);
+      for (const [k, T] of tiles) {
+        if (Math.hypot((T.i + 0.5) * BIG - cam.x, (T.j + 0.5) * BIG - cam.z) > FAR_R + BIG) {
+          drop(T.coarse); if (T.fine) for (const m of T.fine.values()) drop(m);
+          tiles.delete(k);
+        }
+      }
+      queue.length = 0;
+      for (let i = ci - span; i <= ci + span; i++) for (let j = cj - span; j <= cj + span; j++) {
+        const d = Math.hypot((i + 0.5) * BIG - cam.x, (j + 0.5) * BIG - cam.z);
+        if (d > FAR_R) continue;
+        const k = i + ':' + j;
+        let T = tiles.get(k);
+        if (!T) { T = { i, j, coarse: undefined, fine: null, want: 'coarse' }; tiles.set(k, T); }
+        T.want = d < NEAR_R ? 'fine' : 'coarse';
+        if (T.want === 'coarse' && T.fine && T.fine.size < 16 && T.coarse !== undefined) { for (const m of T.fine.values()) drop(m); T.fine = null; }
+        if (T.want === 'coarse' && T.coarse === undefined) queue.push({ T, d, sub: -1 });
+        if (T.want === 'fine') {
+          if (!T.fine) T.fine = new Map();
+          for (let s = 0; s < 16; s++) if (!T.fine.has(s)) queue.push({ T, d: d - 50, sub: s });
+        }
+      }
+      queue.sort((a, b) => a.d - b.d);
+    }
+    const t0 = performance.now();
+    while (queue.length && performance.now() - t0 < budgetMs) {
+      const { T, sub } = queue.shift();
+      if (!tiles.has(T.i + ':' + T.j)) continue;
+      if (sub < 0) {
+        if (T.want !== 'coarse' || T.coarse !== undefined) continue;
+        const x0 = T.i * BIG, z0 = T.j * BIG;
+        T.coarse = add(makeGeo(x0, z0, BIG, 4, false), x0, z0);
+        if (T.coarse && !(T.fine && T.fine.size === 16)) group.add(T.coarse);
+        if (T.fine) { for (const m of T.fine.values()) drop(m); T.fine = null; if (T.coarse) group.add(T.coarse); }
+      } else {
+        if (T.want !== 'fine' || T.fine.has(sub)) continue;
+        const x0 = T.i * BIG + (sub % 4) * FINE, z0 = T.j * BIG + Math.floor(sub / 4) * FINE;
+        T.fine.set(sub, add(makeGeo(x0, z0, FINE, 1, true), x0, z0));
+        if (T.fine.size === 16) { // all made: swap them in for the coarse one
+          drop(T.coarse); T.coarse = undefined;
+          for (const m of T.fine.values()) if (m) group.add(m);
+        }
+      }
+    }
+  }
+  return { group, update, busy: () => queue.length, tiles };
 }
 
 function buildLake(woodTex) {
@@ -4481,6 +5155,132 @@ function buildFireflies(n) {
   return pts;
 }
 
+// Wisps: at night a few soft lights drift about near you, lingering by ruins, among trees and over
+// the grass, and lighting what they pass (their light is added in every lit material, see WISP_GLSL).
+// Each trails a few sparks; the lights themselves are drawn as glowing points.
+function buildWisps() {
+  const NW = U.uWispP.value.length, TRAIL = 16, N = NW * (TRAIL + 1);
+  const rnd = mulberry32(777);
+  const PAL = [[0.25, 1.0, 0.8], [0.35, 0.62, 1.0], [0.72, 0.42, 1.0], [0.5, 1.0, 0.38], [1.0, 0.74, 0.35]];
+  const wisps = Array.from({ length: NW }, (_, i) => ({
+    p: new V3(0, -1e5, 0), v: new V3(), a: new V3(1e9, 0, 1e9), t: 0, fade: 0, ph: rnd() * 50, col: PAL[i % PAL.length], trail: [], tt: 0,
+  }));
+  const pos = new Float32Array(N * 3), col = new Float32Array(N * 3), size = new Float32Array(N);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aCol', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uScale: { value: innerHeight * pixelRatio } },
+    vertexShader: /* glsl */`
+      uniform float uScale; attribute vec3 aCol; attribute float aSize; varying vec3 vC;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        vC = aCol;
+        gl_PointSize = aSize > 0.0 ? clamp(uScale * aSize / -mv.z, 1.5, 90.0) : 0.0;
+      }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vC;
+      void main() {
+        float r = length(gl_PointCoord - 0.5) * 2.0;
+        float a = exp(-r * r * 9.0) * 1.4 + exp(-r * r * 2.2) * 0.3;
+        gl_FragColor = vec4(vC * a * (1.0 - smoothstep(0.85, 1.0, r)), 1.0);
+      }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const points = new THREE.Points(g, mat);
+  points.frustumCulled = false;
+  points.userData.scale = mat.uniforms.uScale;
+  const obs = [], fwd = new V3();
+  // somewhere to drift to: by a ruin, round the old tree, among the trees, or over the grass near f,
+  // mostly ahead of the view, and not on top of another wisp
+  function anchor(w, f) {
+    camera.getWorldDirection(fwd);
+    const fa = Math.atan2(fwd.z, fwd.x), ahead = () => (rnd() < 0.75 ? fa + (rnd() - 0.5) * 2.2 : rnd() * TAU);
+    const ruinsHere = ruins ? ruins.near(f.x, f.z, 140) : [], homeTree = Math.hypot(f.x, f.z) < 110;
+    obstaclesNear(f.x, f.z, 40, 'coll', obs);
+    let x = f.x, y = 0, z = f.z;
+    for (let tries = 0; tries < 6; tries++) {
+      const k = rnd();
+      if (ruinsHere.length && k < 0.5) {
+        const s = ruinsHere[Math.floor(rnd() * ruinsHere.length)], a = rnd() * TAU, d = rnd() * (s.R + 2);
+        x = s.x + Math.cos(a) * d; z = s.z + Math.sin(a) * d; y = heightAt(x, z) + 0.8 + rnd() * 3;
+      } else if (homeTree && k < 0.35) {
+        const a = rnd() * TAU, d = 2.5 + rnd() * 9;
+        x = Math.cos(a) * d; z = Math.sin(a) * d; y = TREE_BASE + 1 + rnd() * 6;
+      } else if (obs.length && k < 0.7) {
+        const o = obs[Math.floor(rnd() * obs.length)], a = rnd() * TAU, d = o[2] + 0.8 + rnd() * 2.5;
+        x = o[0] + Math.cos(a) * d; z = o[1] + Math.sin(a) * d; y = heightAt(x, z) + 1.2 + rnd() * 4;
+      } else {
+        const a = ahead(), d = 8 + rnd() * 34;
+        x = f.x + Math.cos(a) * d; z = f.z + Math.sin(a) * d; y = Math.max(heightAt(x, z), waterLevelAt(x, z)) + 0.5 + rnd() * 1.6;
+      }
+      if (wisps.every((o) => o === w || Math.hypot(o.a.x - x, o.a.z - z) > 8)) break;
+    }
+    w.a.set(x, y, z);
+    w.t = 9 + rnd() * 16;
+  }
+  const put = (a, i, x, y, z) => { a[i * 3] = x; a[i * 3 + 1] = y; a[i * 3 + 2] = z; };
+  let shown = false;
+  function update(dt, f, night) {
+    const on = smooth(0.35, 0.85, night);
+    U.uWispOn.value = on;
+    if (on <= 0) {
+      if (shown) { size.fill(0); g.attributes.aSize.needsUpdate = true; for (const v of U.uWispP.value) v.w = 0; shown = false; for (const w of wisps) w.fade = 0; }
+      points.visible = false;
+      return;
+    }
+    shown = true; points.visible = true;
+    const time = U.uTime.value;
+    wisps.forEach((w, i) => {
+      const far = Math.hypot(w.p.x - f.x, w.p.z - f.z) > 75;
+      w.t -= dt;
+      if (far || w.t <= 0) {
+        if (far && w.fade > 0.05) w.fade = Math.max(0, w.fade - dt * 0.8); // fade out before moving on
+        else {
+          anchor(w, f);
+          if (far || w.p.y < -1e4) { w.p.copy(w.a); w.v.set(0, 0, 0); w.fade = 0; w.trail.length = 0; }
+        }
+      }
+      // drift towards the anchor, wandering round it
+      const ph = time * 0.35 + w.ph;
+      const tx = w.a.x + 2.2 * Math.sin(ph * 1.3) + 1.1 * Math.sin(ph * 2.9), ty = w.a.y + 0.7 * Math.sin(ph * 1.7), tz = w.a.z + 2.2 * Math.cos(ph * 1.1) + 1.1 * Math.cos(ph * 2.3);
+      const ax = (tx - w.p.x) * 0.6 - w.v.x * 0.9, ay = (ty - w.p.y) * 0.6 - w.v.y * 0.9, az = (tz - w.p.z) * 0.6 - w.v.z * 0.9;
+      w.v.x += ax * dt; w.v.y += ay * dt; w.v.z += az * dt;
+      const sp = Math.hypot(w.v.x, w.v.y, w.v.z);
+      if (sp > 2.2) w.v.multiplyScalar(2.2 / sp);
+      w.p.addScaledVector(w.v, dt);
+      const gy = Math.max(heightAt(w.p.x, w.p.z), waterLevelAt(w.p.x, w.p.z)) + 0.35;
+      if (w.p.y < gy) w.p.y = gy;
+      if (w.t > 0) w.fade = Math.min(1, w.fade + dt * 0.6);
+      const flick = 0.82 + 0.12 * Math.sin(time * 3.1 + w.ph) + 0.06 * Math.sin(time * 7.7 + w.ph * 2);
+      const I = 2.2 * flick * w.fade * on;
+      U.uWispP.value[i].set(w.p.x, w.p.y, w.p.z, I);
+      U.uWispC.value[i].setRGB(w.col[0], w.col[1], w.col[2]);
+      // the trail: a spark dropped every so often, sinking and fading
+      w.tt -= dt;
+      if (w.tt <= 0) { w.tt = 0.09; w.trail.unshift({ x: w.p.x + (rnd() - 0.5) * 0.3, y: w.p.y + (rnd() - 0.5) * 0.3, z: w.p.z + (rnd() - 0.5) * 0.3, age: 0 }); if (w.trail.length > TRAIL) w.trail.pop(); }
+      const b = i * (TRAIL + 1);
+      put(pos, b, w.p.x, w.p.y, w.p.z);
+      put(col, b, w.col[0] * I * 1.6, w.col[1] * I * 1.6, w.col[2] * I * 1.6);
+      size[b] = 0.9;
+      for (let k = 0; k < TRAIL; k++) {
+        const s = w.trail[k], q = b + 1 + k;
+        if (!s) { size[q] = 0; continue; }
+        s.age += dt; s.y -= dt * 0.12;
+        const life = 1 - k / TRAIL;
+        put(pos, q, s.x, s.y, s.z);
+        const tw = I * life * (0.5 + 0.5 * Math.sin(time * 9 + k * 1.7 + w.ph));
+        put(col, q, w.col[0] * tw, w.col[1] * tw, w.col[2] * tw);
+        size[q] = 0.16;
+      }
+    });
+    g.attributes.position.needsUpdate = true; g.attributes.aCol.needsUpdate = true; g.attributes.aSize.needsUpdate = true;
+  }
+  return { points, update, wisps };
+}
+
 // Bats at dusk, darting around the crown and over the water.
 function buildBats(birdMesh) {
   const n = 5;
@@ -4749,7 +5549,7 @@ const GradeShader = {
 /* ------------------------------------------------------------------ */
 /*  Build everything                                                   */
 /* ------------------------------------------------------------------ */
-let swing, birds, skyBirds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes, rain;
+let swing, birds, skyBirds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes, runWater, ruins, wisps, rain;
 
 async function init() {
   await step('Painting the sky…');
@@ -4790,6 +5590,8 @@ async function init() {
   lake = buildLake(woodTex);
   worldLakes = buildWorldLakes(lake.water);
   scene.add(worldLakes.group);
+  runWater = buildRunningWater();
+  scene.add(runWater.group);
   scene.add(lake.group);
 
   await step('Sowing the meadow…');
@@ -4813,6 +5615,10 @@ async function init() {
   scene.add(butterflies.mesh);
   fireflies = buildFireflies(isMobile ? 90 : 170);
   scene.add(fireflies);
+  ruins = buildRuins();
+  scene.add(ruins.group);
+  wisps = buildWisps();
+  scene.add(wisps.points);
   motes = buildMotes();
   scene.add(motes);
   rain = buildRain();
@@ -4851,7 +5657,7 @@ async function init() {
   }
   if (start === 'walk') enterWalk();
   settleWorld();
-  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, controls, settleWorld, WX, U, rain, skyBirds, forestTile, lakeAt, lakeEdge, cellLake, lakesNear, coverAt, bloomKind, BLOOMS, fieldEdge, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
+  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, runWater, ruins, ruinSite, wisps, controls, settleWorld, WX, U, rain, skyBirds, forestTile, lakeAt, lakeEdge, cellLake, lakesNear, coverAt, bloomKind, BLOOMS, fieldEdge, alpineMask, heroShade, runningWater, streamAt, valleyF, snowLine, baseHeight0, RIV, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
 
   renderer.compile(scene, camera);
   composer.render(0.016);
@@ -5372,6 +6178,7 @@ addEventListener('resize', () => {
   if (composer) { composer.setPixelRatio(pixelRatio); composer.setSize(innerWidth, innerHeight); }
   if (lake && lake.water.userData.resize) lake.water.userData.resize();
   if (fireflies) fireflies.userData.scale.value = innerHeight * pixelRatio;
+  if (wisps) wisps.points.userData.scale.value = innerHeight * pixelRatio;
 });
 
 /* ------------------------------------------------------------------ */
@@ -5440,6 +6247,8 @@ function settleWorld() {
   forest.update(camera.position, Infinity, leafyWanted());
   grassTiles.update(camera.position, Infinity);
   worldLakes.update(camera.position, true);
+  runWater.update(camera.position, Infinity);
+  ruins.update(camera.position, 50);
   updateHomeVisibility();
 }
 
@@ -5497,6 +6306,8 @@ function frame() {
   terrain.update(camera.position, 3);
   forest.update(camera.position, 2, leafyWanted());
   worldLakes.update(camera.position);
+  runWater.update(camera.position, 1.5);
+  ruins.update(camera.position);
   grassTiles.update(camera.position, 2.5);
   updateHomeVisibility();
   placeSun();
@@ -5514,6 +6325,7 @@ function frame() {
   birds.mesh.visible = TOD.day > 0.4 && WX.rain < 0.4;
   skyBirds.update(dt, player.mode === 'orbit' ? camera.position : player.pos, h);
   fireflies.visible = dryish;
+  wisps.update(dt, player.mode === 'orbit' ? camera.position : player.pos, TOD.night * (1 - 0.6 * WX.rain));
   bats.update(dt, dryish && TOD.night > 0.25 && ((h > 19.9 && h < 23.2) || (h > 3.6 && h < 5.7)));
   butterflies.update(t, h > 8.2 && h < 19.4 && WX.rain < 0.12 && WX.clouds < 0.8);
   let threat = null;
