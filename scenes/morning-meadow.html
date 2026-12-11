@@ -110,6 +110,10 @@ body.walking .runspd { display: flex; }
 .dock .wx-btn { display: flex; align-items: center; gap: 6px; }
 .dock .wx-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .dock .wx-btn[aria-expanded="true"] { background: var(--glass-hi); box-shadow: inset 0 0 0 1px var(--edge); }
+.dock .snd-btn { display: flex; align-items: center; padding-inline: 10px; }
+.dock .snd-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.dock .snd-btn[aria-pressed="true"] .off, .dock .snd-btn[aria-pressed="false"] .on { display: none; }
+.dock .snd-btn[aria-pressed="false"] { opacity: 0.7; }
 /* Weather panel: floats just above the dock */
 .wx {
   position: fixed;
@@ -244,6 +248,7 @@ body.locked .walk-help { opacity: 0; }
   <label class="mini fogq" for="fogQuick">Fog <input id="fogQuick" type="range" min="0" max="100" value="50" aria-describedby="fogNote"> <output id="fogQuickOut" for="fogQuick">50</output></label>
   <span id="fogNote" hidden>Same as the Fog slider in the weather panel</span>
   <button id="wxBtn" class="wx-btn" type="button" aria-expanded="false" aria-controls="wxPanel" aria-label="Weather"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 15.5h8.2a3.3 3.3 0 0 0 .4-6.6A4.6 4.6 0 0 0 5.7 8.4 3.6 3.6 0 0 0 6 15.5z"/></svg><span class="lbl">Weather</span></button>
+  <button id="sndBtn" class="snd-btn" type="button" aria-pressed="true" aria-label="Sound" title="Sound (M)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 8h2.8L10 5v10l-3.7-3H3.5z"/><path class="on" d="M12.6 7.6a3.4 3.4 0 0 1 0 4.8M14.7 5.6a6.2 6.2 0 0 1 0 8.8"/><path class="off" d="M13 8l4 4M17 8l-4 4"/></svg></button>
 </nav>
 <section id="wxPanel" class="wx" aria-label="Weather" hidden>
   <div class="wx-presets" role="group" aria-label="Weather presets">
@@ -720,6 +725,27 @@ const waterLevelAt = (x, z) => { const L = lakeAt(x, z); return L ? L.wl : runni
 // A small wooden jetty runs out from the west shore.
 const JETTY = { x0: 16.4, x1: 28.6, z: -13, hw: 0.8, top: WL + 0.62 };
 const onJetty = (x, z, m = 0) => x > JETTY.x0 - m && x < JETTY.x1 + m && Math.abs(z - JETTY.z) < JETTY.hw + m;
+// A campfire on the meadow between the tree and the lake (just out of the first view): a ring of stones,
+// two log benches, a stump and a pile of firewood. Angles from +x, distances from the fire.
+const CAMP = { x: 10, z: 16, benches: [[2.55, 2.35, 2.1], [1.15, 2.4, 1.9]], stump: [-0.35, 2.2], pile: [4.3, 1.95] };
+const CAMP_COLL = (() => {
+  const out = [[CAMP.x, CAMP.z, 1.05]];
+  for (const [a, r, len] of CAMP.benches) {
+    const bx = CAMP.x + Math.cos(a) * r, bz = CAMP.z + Math.sin(a) * r, tx = -Math.sin(a), tz = Math.cos(a);
+    for (let k = -1; k <= 1; k++) out.push([bx + tx * k * len * 0.36, bz + tz * k * len * 0.36, 0.34]);
+  }
+  out.push([CAMP.x + Math.cos(CAMP.stump[0]) * CAMP.stump[1], CAMP.z + Math.sin(CAMP.stump[0]) * CAMP.stump[1], 0.38]);
+  out.push([CAMP.x + Math.cos(CAMP.pile[0]) * CAMP.pile[1], CAMP.z + Math.sin(CAMP.pile[0]) * CAMP.pile[1], 0.55]);
+  return out;
+})();
+// no grass in the fire pit or through the logs
+function campClear(x, z) {
+  const dx = x - CAMP.x, dz = z - CAMP.z, d2 = dx * dx + dz * dz;
+  if (d2 > 16) return false;
+  if (d2 < 1.15 * 1.15) return true;
+  for (const c of CAMP_COLL) if (Math.hypot(x - c[0], z - c[1]) < c[2] - 0.04) return true;
+  return false;
+}
 
 // The farm track that curls past the tree (same curve in JS and GLSL).
 const trackX = (z) => 7.0 + 0.0042 * (z - 8.0) * (z - 8.0) + 1.2 * Math.sin(z * 0.05);
@@ -762,10 +788,14 @@ const CAM_HOME = new V3(CAM0.x, heightAt(CAM0.x, CAM0.z) + 1.7, CAM0.z);
 const SUN_POINT = new V3(1.0, TREE_BASE + 8.3, 0);
 const sunDir = SUN_POINT.clone().sub(CAM_HOME).normalize();
 
+// Small lights at night (each lights what is near it in every lit material): the wisps, then the warm
+// lights at home (campfire, jetty lantern, fairy lights in the oak).
+const NW_WISP = isMobile ? 5 : 8, NF_WARM = isMobile ? 4 : 6, NLIGHT = NW_WISP + NF_WARM;
 const U = {
   uTime: { value: 0 },
   uWind: { value: 0.45 },
   uSunDir: { value: sunDir.clone() },
+  uSunVis: { value: 1 }, // 0 while the land hides a low sun from the camera
   uSunCol: { value: new THREE.Color(1.0, 0.63, 0.33) },
   uLightDir: { value: sunDir.clone() },      // the light that casts shadows: sun by day, moon by night
   uMoonDir: { value: new V3(0, -1, 0) },
@@ -784,8 +814,8 @@ const U = {
   uFrost: { value: 1 },
   // the wisps of light that drift about at night: position and strength, and colour
   uWispOn: { value: 0 },
-  uWispP: { value: Array.from({ length: isMobile ? 5 : 8 }, () => new THREE.Vector4(0, -1e5, 0, 0)) },
-  uWispC: { value: Array.from({ length: isMobile ? 5 : 8 }, () => new THREE.Color(0, 0, 0)) },
+  uWispP: { value: Array.from({ length: NLIGHT }, () => new THREE.Vector4(0, -1e5, 0, 0)) },   // position, intensity
+  uWispC: { value: Array.from({ length: NLIGHT }, () => new THREE.Vector4(0, 0, 0, 0.45)) },  // colour, falloff
   uFrostAxis: { value: new THREE.Vector2(-sunDir.x, -sunDir.z).normalize() },
   uWaterLevel: { value: WL },
   uPush: { value: Array.from({ length: 4 }, () => new THREE.Vector4(0, -999, 0, 0)) },
@@ -834,7 +864,7 @@ const SKY = {
 };
 // sg/fg: sky and fog gain; sun: colour of the sun's glow in the sky; light/li: shadow-casting light;
 // hs/hg/hi: hemisphere sky, ground, intensity; fog/haze: density; exp: exposure; stars; rays: god-ray gain.
-const NIGHT_KF = { sky: SKY.night, sg: 1.0, fg: 0.9, sun: [0, 0, 0], light: [0.55, 0.66, 1.0], li: 1.1, hs: [0.22, 0.3, 0.55], hg: [0.05, 0.05, 0.07], hi: 0.55, fog: 0.011, haze: 0.0004, exp: 2.3, stars: 1, rays: 0 };
+const NIGHT_KF = { sky: SKY.night, sg: 1.0, fg: 0.9, sun: [0, 0, 0], light: [0.6, 0.7, 1.0], li: 1.5, hs: [0.26, 0.32, 0.55], hg: [0.08, 0.07, 0.07], hi: 0.72, fog: 0.011, haze: 0.0004, exp: 2.75, stars: 1, rays: 0 };
 const KEYS = [
   { h: 0, ...NIGHT_KF },
   { h: 4.4, ...NIGHT_KF },
@@ -848,7 +878,7 @@ const KEYS = [
   { h: 18.4, sky: SKY.golden, sg: 1.6, fg: 1.5, sun: [1.0, 0.66, 0.36], light: [1.0, 0.63, 0.33], li: 5.4, hs: [0.6, 0.66, 0.88], hg: [0.38, 0.28, 0.17], hi: 1.25, fog: 0.006, haze: 0.00032, exp: 0.86, stars: 0, rays: 1.0 },
   { h: 19.4, sky: SKY.glow, sg: 1.5, fg: 1.4, sun: [1.0, 0.52, 0.22], light: [1.0, 0.5, 0.24], li: 4.4, hs: [0.6, 0.6, 0.85], hg: [0.32, 0.24, 0.18], hi: 1.15, fog: 0.009, haze: 0.00035, exp: 0.95, stars: 0, rays: 1.1 },
   { h: 20.0, sky: SKY.sunset, sg: 1.3, fg: 1.2, sun: [1.0, 0.42, 0.16], light: [1.0, 0.42, 0.2], li: 1.6, hs: [0.52, 0.52, 0.78], hg: [0.26, 0.2, 0.16], hi: 0.9, fog: 0.011, haze: 0.00035, exp: 1.1, stars: 0, rays: 0.8 },
-  { h: 20.7, sky: SKY.dusk, sg: 1.1, fg: 1.0, sun: [0.55, 0.22, 0.1], light: [0.55, 0.66, 1.0], li: 0.6, hs: [0.3, 0.36, 0.6], hg: [0.1, 0.09, 0.09], hi: 0.75, fog: 0.012, haze: 0.0004, exp: 1.6, stars: 0.3, rays: 0 },
+  { h: 20.7, sky: SKY.dusk, sg: 1.1, fg: 1.0, sun: [0.55, 0.22, 0.1], light: [0.6, 0.7, 1.0], li: 0.75, hs: [0.32, 0.37, 0.6], hg: [0.11, 0.09, 0.09], hi: 0.82, fog: 0.012, haze: 0.0004, exp: 1.8, stars: 0.3, rays: 0 },
   { h: 21.8, ...NIGHT_KF },
   { h: 24, ...NIGHT_KF },
 ];
@@ -936,6 +966,7 @@ const GLSL_COMMON = /* glsl */`
 uniform float uTime;
 uniform float uWind;
 uniform vec3 uSunDir;
+uniform float uSunVis;
 uniform vec3 uSunCol;
 uniform float uSkyGain;
 uniform float uFogGain;
@@ -1006,8 +1037,12 @@ vec3 skyGradient(vec3 d) {
   return pow(c, vec3(2.2));
 }
 vec3 sunGlow(vec3 d, float k) {
-  float mu = max(dot(d, uSunDir), 0.0);
-  return uSunCol * (0.24 * pow(mu, 5.0) + 0.6 * pow(mu, 32.0) * k + 2.4 * pow(mu, 420.0) * k);
+  // Once the sun is down its glow stays on the horizon above where it set, and the bright core goes:
+  // the land is in the way (else the misty hills glow with a sun that is under them).
+  float sy = uSunDir.y;
+  vec3 sd = sy < 0.0 ? normalize(vec3(uSunDir.x, 0.0, uSunDir.z)) : uSunDir;
+  float mu = max(dot(d, sd), 0.0), up = smoothstep(-0.045, 0.005, sy);
+  return uSunCol * (0.24 * pow(mu, 5.0) + (0.6 * pow(mu, 32.0) + 2.4 * pow(mu, 420.0)) * k * up);
 }
 // Stars, a faint milky way and the moon.
 vec3 nightSky(vec3 d) {
@@ -1043,7 +1078,8 @@ vec3 nightSky(vec3 d) {
 }
 vec3 fogColor(vec3 rd) {
   vec3 d = normalize(vec3(rd.x, 0.02 + max(rd.y, 0.0) * 0.4, rd.z));
-  return (skyGradient(d) * uFogGain + sunGlow(rd, 0.75)) * (1.0 - 0.42 * uStorm); // under storm clouds the murk is dark too
+  // the sun's bright core lights the mist only while the sun is in sight: behind the hills, the air before them is in their shadow
+  return (skyGradient(d) * uFogGain + sunGlow(rd, 0.75 * uSunVis)) * (1.0 - 0.42 * uStorm); // under storm clouds the murk is dark too
 }
 // Clouds: a layer 1.8 km up, fixed in the world and drifting with the wind. The sky draws it, and the
 // land under it is shaded where it covers the sun (cloudShade).
@@ -1082,7 +1118,7 @@ float cloudShade(vec3 wp) {
 vec3 skyColor(vec3 d) {
   vec3 c = skyGradient(d) * uSkyGain + sunGlow(d, 1.0);
   float mu = dot(d, uSunDir);
-  c += uSunCol * smoothstep(0.99996, 0.999982, mu) * 70.0;
+  c += uSunCol * smoothstep(0.99996, 0.999982, mu) * smoothstep(-0.004, 0.0, d.y) * 70.0;
   c += nightSky(d);
   vec4 cl = skyClouds(d);
   return mix(c, cl.rgb, cl.a);
@@ -1107,18 +1143,19 @@ vec3 applyAtmo(vec3 col, vec3 wp) {
 
 // Light from the night's wisps: a soft falloff over 15 m or so, wrapped round what faces away.
 const WISP_GLSL = /* glsl */`
-#define NW ${isMobile ? 5 : 8}
+#define NL ${NLIGHT}
 uniform float uWispOn;
-uniform vec4 uWispP[NW];
-uniform vec3 uWispC[NW];
+uniform vec4 uWispP[NL];
+uniform vec4 uWispC[NL];
 vec3 wispLight(vec3 wp, vec3 wn) {
   vec3 s = vec3(0.0);
-  for (int i = 0; i < NW; i++) {
-    vec4 w = uWispP[i];
+  for (int i = 0; i < NL; i++) {
+    vec4 w = uWispP[i], c = uWispC[i];
     vec3 d = w.xyz - wp;
     float dd = dot(d, d);
-    float att = w.w / (1.0 + dd * 0.45) * (1.0 - smoothstep(110.0, 330.0, dd));
-    s += uWispC[i] * att * (0.3 + 0.7 * max(dot(wn, d * inversesqrt(dd + 1e-4)), 0.0));
+    // falls off with distance (c.w sets how fast) and is cut where it would be faint
+    float att = w.w / (1.0 + dd * c.w) * (1.0 - smoothstep(0.45, 1.0, dd * c.w * 0.02 / max(w.w, 1e-3)));
+    s += c.rgb * att * (0.3 + 0.7 * max(dot(wn, d * inversesqrt(dd + 1e-4)), 0.0));
   }
   return s;
 }
@@ -1843,7 +1880,7 @@ function buildTree(barkTex, leafTex) {
 
   const group = new THREE.Group();
   group.add(bark, leaves);
-  return { group, attach, leafCount: count, branchCount: branches.length };
+  return { group, attach, branches, leafCount: count, branchCount: branches.length };
 }
 
 /* ------------------------------------------------------------------ */
@@ -2047,7 +2084,7 @@ function buildGrass(nearCount, farCount) {
       p.set(x, Math.max(heightAt(x, z), o.reed ? WL - 0.6 : -1e9) - 0.03, z);
       e3.set((rnd() - 0.5) * 0.25, rnd() * TAU, (rnd() - 0.5) * 0.25);
       q.setFromEuler(e3);
-      sv.setScalar(size);
+      sv.setScalar(campClear(x, z) ? 0 : size);
       m.compose(p, q, sv);
       mesh.setMatrixAt(i, m);
       if (o.keep) mats.push(m.clone());
@@ -2308,7 +2345,7 @@ function buildGrassTiles() {
   function put(mesh, x, y, z, size, tilt, col, v, frost) {
     const i = mesh.count++;
     e3.set((tilt() - 0.5) * 0.25, tilt() * TAU, (tilt() - 0.5) * 0.25);
-    mesh.setMatrixAt(i, m.compose(pv.set(x, y, z), qt.setFromEuler(e3), sv.setScalar(size)));
+    mesh.setMatrixAt(i, m.compose(pv.set(x, y, z), qt.setFromEuler(e3), sv.setScalar(campClear(x, z) ? 0 : size)));
     const a = mesh.geometry.attributes;
     a.aCol.array[i * 3] = col.r * v; a.aCol.array[i * 3 + 1] = col.g * v; a.aCol.array[i * 3 + 2] = col.b * v;
     a.aFrost.array[i] = frost;
@@ -2875,6 +2912,7 @@ function makeForestTile(i, j) {
   }
   if (i === 0 && j === -1) coll.push([0.05, -0.05, 0.8]); // the swing tree's trunk
   if (ruin) for (const c of ruin.coll) { coll.push(c); shrubs.push([c[0], c[1], c[2] + 0.3]); }
+  if (i === Math.floor(CAMP.x / FT) && j === Math.floor(CAMP.z / FT)) for (const c of CAMP_COLL) { coll.push(c); shrubs.push([c[0], c[1], c[2] + 0.3]); }
   trees.sort((a, b) => a.rank - b.rank);
   return { trees, coll, shrubs, ruin };
 }
@@ -3519,12 +3557,16 @@ void main() {
   float dA = 1.0 - exp(-max(vDepth, 0.0) * 1.25 / max(cosT, 0.15));
   float a = F + (1.0 - F) * dA;
   vec3 col = F * refl + (1.0 - F) * dA * body + spec;
-  if (uWispOn > 0.0) { // wisps mirrored in the water, and a glow on it under them
-    for (int i = 0; i < NW; i++) {
-      vec4 w = uWispP[i];
+  if (uWispOn > 0.0) { // the night's lights mirrored in the water (where it has no real reflection), and a glow on it under them
+    for (int i = 0; i < NL; i++) {
+      vec4 w = uWispP[i], lc = uWispC[i];
       vec3 d = w.xyz - vWP;
       float dd = dot(d, d), m = max(dot(Rv, d * inversesqrt(dd + 1e-4)), 0.0);
-      vec3 g = uWispC[i] * w.w * (pow(m, 600.0) * 6.0 + pow(m, 40.0) * 0.12 + 0.35 / (1.0 + dd * 0.4));
+      float k = pow(m, 160.0) * 0.1 + pow(m, 30.0) * 0.015 + 0.3 / (1.0 + dd * lc.w * 3.0);
+#ifdef NO_REFLECT
+      k += pow(m, 600.0) * 6.0;
+#endif
+      vec3 g = lc.rgb * w.w * k;
       col += g; a = max(a, min(dot(g, vec3(0.33)), 1.0));
     }
   }
@@ -4969,7 +5011,7 @@ function buildMotes() {
         gl_Position = projectionMatrix * mv;
         vec3 wp = (modelMatrix * vec4(p, 1.0)).xyz;
         vec3 vd = normalize(wp - cameraPosition);
-        float fwd = pow(max(dot(vd, uSunDir), 0.0), 6.0);
+        float fwd = pow(max(dot(vd, uSunDir), 0.0), 6.0) * smoothstep(-0.045, 0.005, uSunDir.y);
         float tw = 0.5 + 0.5 * sin(uTime * (1.5 + aSeed * 3.0) + aSeed * 50.0);
         vA = (0.04 + 1.1 * fwd) * tw;
         gl_PointSize = clamp(uScale * 0.012 / -mv.z, 1.0, 6.0);
@@ -5159,9 +5201,10 @@ function buildFireflies(n) {
 // the grass, and lighting what they pass (their light is added in every lit material, see WISP_GLSL).
 // Each trails a few sparks; the lights themselves are drawn as glowing points.
 function buildWisps() {
-  const NW = U.uWispP.value.length, TRAIL = 16, N = NW * (TRAIL + 1);
+  const NW = NW_WISP, TRAIL = 16, N = NW * (TRAIL + 1);
   const rnd = mulberry32(777);
-  const PAL = [[0.25, 1.0, 0.8], [0.35, 0.62, 1.0], [0.72, 0.42, 1.0], [0.5, 1.0, 0.38], [1.0, 0.74, 0.35]];
+  // mostly warm (amber, gold, rose, peach), with a cool one or two for the magic
+  const PAL = [[1.0, 0.62, 0.28], [1.0, 0.8, 0.42], [1.0, 0.5, 0.45], [0.3, 1.0, 0.82], [1.0, 0.7, 0.5], [0.72, 0.45, 1.0], [1.0, 0.66, 0.32], [0.98, 0.86, 0.5]];
   const wisps = Array.from({ length: NW }, (_, i) => ({
     p: new V3(0, -1e5, 0), v: new V3(), a: new V3(1e9, 0, 1e9), t: 0, fade: 0, ph: rnd() * 50, col: PAL[i % PAL.length], trail: [], tt: 0,
   }));
@@ -5225,11 +5268,10 @@ function buildWisps() {
   let shown = false;
   function update(dt, f, night) {
     const on = smooth(0.35, 0.85, night);
-    U.uWispOn.value = on;
     if (on <= 0) {
-      if (shown) { size.fill(0); g.attributes.aSize.needsUpdate = true; for (const v of U.uWispP.value) v.w = 0; shown = false; for (const w of wisps) w.fade = 0; }
+      if (shown) { size.fill(0); g.attributes.aSize.needsUpdate = true; for (let i = 0; i < NW; i++) U.uWispP.value[i].w = 0; shown = false; for (const w of wisps) w.fade = 0; }
       points.visible = false;
-      return;
+      return 0;
     }
     shown = true; points.visible = true;
     const time = U.uTime.value;
@@ -5257,7 +5299,7 @@ function buildWisps() {
       const flick = 0.82 + 0.12 * Math.sin(time * 3.1 + w.ph) + 0.06 * Math.sin(time * 7.7 + w.ph * 2);
       const I = 2.2 * flick * w.fade * on;
       U.uWispP.value[i].set(w.p.x, w.p.y, w.p.z, I);
-      U.uWispC.value[i].setRGB(w.col[0], w.col[1], w.col[2]);
+      U.uWispC.value[i].set(w.col[0], w.col[1], w.col[2], 0.45);
       // the trail: a spark dropped every so often, sinking and fading
       w.tt -= dt;
       if (w.tt <= 0) { w.tt = 0.09; w.trail.unshift({ x: w.p.x + (rnd() - 0.5) * 0.3, y: w.p.y + (rnd() - 0.5) * 0.3, z: w.p.z + (rnd() - 0.5) * 0.3, age: 0 }); if (w.trail.length > TRAIL) w.trail.pop(); }
@@ -5277,8 +5319,635 @@ function buildWisps() {
       }
     });
     g.attributes.position.needsUpdate = true; g.attributes.aCol.needsUpdate = true; g.attributes.aSize.needsUpdate = true;
+    return on;
   }
   return { points, update, wisps };
+}
+
+// Glowing points (a bright core in a soft halo), drawn additively; positions and colours are set from the CPU.
+const GLOW_SCALES = [];
+function glowPoints(n) {
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), size = new Float32Array(n);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aCol', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uScale: { value: innerHeight * pixelRatio } },
+    vertexShader: /* glsl */`
+      uniform float uScale; attribute vec3 aCol; attribute float aSize; varying vec3 vC;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        vC = aCol * (1.0 - smoothstep(300.0, 1500.0, -mv.z)); // lost in the dark far off
+        gl_PointSize = aSize > 0.0 ? clamp(uScale * aSize / -mv.z, 1.2, 60.0) : 0.0;
+      }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vC;
+      void main() {
+        float r = length(gl_PointCoord - 0.5) * 2.0;
+        float a = exp(-r * r * 9.0) * 1.4 + exp(-r * r * 2.2) * 0.3;
+        gl_FragColor = vec4(vC * a * (1.0 - smoothstep(0.85, 1.0, r)), 1.0);
+      }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  GLOW_SCALES.push(mat.uniforms.uScale);
+  const points = new THREE.Points(g, mat);
+  points.frustumCulled = false;
+  const dirty = () => { g.attributes.position.needsUpdate = true; g.attributes.aCol.needsUpdate = true; g.attributes.aSize.needsUpdate = true; };
+  return { points, pos, col, size, dirty };
+}
+
+// Warm lights for the night at home: fairy lights strung through the old oak, a campfire with log benches
+// between the tree and the lake, and a lantern at the end of the jetty. Each lights what is near it (they
+// take the light slots after the wisps'). By day the fire is out and the fairy lights cannot be seen.
+function buildCozy() {
+  const group = new THREE.Group();
+  const rnd = mulberry32(9090), R = (a, b) => a + (b - a) * rnd();
+  const srgb = (r, g, b) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
+  const parts = [], mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), one = new V3(1, 1, 1);
+  // a piece: colour from its own (untransformed) normals, then placed; ember glow by height above the ground
+  const add = (geo, colorOf, place, ember = null) => {
+    let g = geo.index ? geo.toNonIndexed() : geo;
+    g.deleteAttribute('uv');
+    const n = g.attributes.position.count, na = g.attributes.normal, colA = new Float32Array(n * 3), em = new Float32Array(n);
+    for (let k = 0; k < n; k++) { const c = colorOf(na.getX(k), na.getY(k), na.getZ(k)); colA[k * 3] = c.r; colA[k * 3 + 1] = c.g; colA[k * 3 + 2] = c.b; }
+    g.applyMatrix4(place);
+    const pa = g.attributes.position;
+    if (ember) for (let k = 0; k < n; k++) em[k] = ember(pa.getX(k), pa.getY(k), pa.getZ(k));
+    g.setAttribute('color', new THREE.BufferAttribute(colA, 3));
+    g.setAttribute('aEmber', new THREE.BufferAttribute(em, 1));
+    parts.push(g);
+  };
+  const at = (x, y, z, rx = 0, ry = 0, rz = 0) => mtx.clone().compose(new V3(x, y, z), q.setFromEuler(e.set(rx, ry, rz, 'YXZ')), one);
+  const flat = (c) => () => c;
+
+  // ---- the campfire
+  const fy = heightAt(CAMP.x, CAMP.z);
+  const stone = srgb(0.38, 0.37, 0.35), ash = srgb(0.1, 0.095, 0.09), bark = srgb(0.29, 0.21, 0.15), wood = srgb(0.6, 0.47, 0.32), char = srgb(0.09, 0.07, 0.06);
+  for (let k = 0; k < 11; k++) {
+    const a = (k / 11) * TAU + R(-0.12, 0.12), r = R(0.75, 0.85), x = CAMP.x + Math.cos(a) * r, z = CAMP.z + Math.sin(a) * r;
+    const g = new THREE.IcosahedronGeometry(1, 1);
+    g.scale(R(0.17, 0.24), R(0.12, 0.17), R(0.15, 0.21));
+    const c = stone.clone().multiplyScalar(R(0.8, 1.15));
+    add(g, (nx, ny) => (ny > 0.5 ? c.clone().multiplyScalar(0.8) : c), at(x, heightAt(x, z) + 0.05, z, 0, R(0, TAU), 0),
+      (px, py, pz) => 0.25 * smooth(1.0, 0.6, Math.hypot(px - CAMP.x, pz - CAMP.z))); // the inner faces glow a little
+  }
+  add(new THREE.CylinderGeometry(0.64, 0.7, 0.06, 18, 1), flat(ash), at(CAMP.x, fy + 0.0, CAMP.z), () => 0.55);
+  for (let k = 0; k < 5; k++) { // logs leant together
+    const a = (k / 5) * TAU + R(-0.25, 0.25), b = new V3(CAMP.x + Math.cos(a) * 0.46, fy + 0.04, CAMP.z + Math.sin(a) * 0.46);
+    const t = new V3(CAMP.x + R(-0.06, 0.06), fy + R(0.55, 0.68), CAMP.z + R(-0.06, 0.06)), d = t.clone().sub(b), L = d.length();
+    const g = new THREE.CylinderGeometry(0.045, 0.065, L, 7, 3);
+    const qq = new THREE.Quaternion().setFromUnitVectors(new V3(0, 1, 0), d.normalize());
+    g.applyQuaternion(qq);
+    g.translate((b.x + t.x) / 2, (b.y + t.y) / 2, (b.z + t.z) / 2);
+    add(g, flat(char), new THREE.Matrix4(), (px, py) => 1 - smooth(0.05, 0.42, py - fy));
+  }
+  for (const [a, r, len] of CAMP.benches) { // log benches
+    const bx = CAMP.x + Math.cos(a) * r, bz = CAMP.z + Math.sin(a) * r;
+    const g = new THREE.CylinderGeometry(0.2, 0.22, len, 12, 1);
+    g.rotateZ(Math.PI / 2);
+    add(g, (nx) => (Math.abs(nx) > 0.9 ? wood : bark), at(bx, heightAt(bx, bz) + 0.16, bz, 0, -(a + Math.PI / 2), 0));
+  }
+  { // a stump to sit on
+    const [a, r] = CAMP.stump, x = CAMP.x + Math.cos(a) * r, z = CAMP.z + Math.sin(a) * r;
+    add(new THREE.CylinderGeometry(0.28, 0.34, 0.5, 12, 1), (nx, ny) => (ny > 0.9 ? wood : bark), at(x, heightAt(x, z) + 0.2, z));
+  }
+  { // firewood
+    const [a, r] = CAMP.pile, x = CAMP.x + Math.cos(a) * r, z = CAMP.z + Math.sin(a) * r, y = heightAt(x, z), yaw = -(a + Math.PI / 2);
+    const tx = Math.cos(yaw), tz = -Math.sin(yaw);
+    for (const [o, h] of [[-0.17, 0.08], [0, 0.08], [0.17, 0.08], [-0.085, 0.23], [0.085, 0.23]]) {
+      const g = new THREE.CylinderGeometry(0.08, 0.08, 0.95, 8, 1);
+      g.rotateX(Math.PI / 2);
+      add(g, (nx, ny, nz) => (Math.abs(nz) > 0.9 ? wood : bark), at(x + tx * o, y + h, z + tz * o, 0, yaw, 0));
+    }
+  }
+  // ---- the jetty lantern, hung from a post at the far end
+  const LX = JETTY.x1 - 0.22, LZ = JETTY.z + JETTY.hw - 0.12, JT = JETTY.top, iron = srgb(0.07, 0.065, 0.06), post = srgb(0.24, 0.18, 0.13);
+  const LAMP = new V3(LX + 0.46, JT + 1.38, LZ);
+  add(new THREE.BoxGeometry(0.08, 1.85, 0.08), flat(post), at(LX, JT + 0.9, LZ));
+  add(new THREE.BoxGeometry(0.58, 0.05, 0.05), flat(iron), at(LX + 0.26, JT + 1.78, LZ));
+  add(new THREE.BoxGeometry(0.015, 0.12, 0.015), flat(iron), at(LAMP.x, JT + 1.69, LZ));
+  add(new THREE.ConeGeometry(0.14, 0.12, 4, 1), flat(iron), at(LAMP.x, LAMP.y + 0.19, LZ, 0, Math.PI / 4, 0));
+  add(new THREE.BoxGeometry(0.17, 0.03, 0.17), flat(iron), at(LAMP.x, LAMP.y - 0.125, LZ));
+  add(new THREE.BoxGeometry(0.17, 0.025, 0.17), flat(iron), at(LAMP.x, LAMP.y + 0.12, LZ));
+  for (const [ox, oz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) add(new THREE.BoxGeometry(0.016, 0.24, 0.016), flat(iron), at(LAMP.x + ox * 0.075, LAMP.y, LZ + oz * 0.075));
+
+  const fireU = { value: 0 };
+  const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+    key: 'cozy', light: true,
+    uniforms: { uWrap: { value: 0.3 }, uTrans: { value: 0 }, uTransCol: { value: new THREE.Color(1, 1, 1) }, uFire: fireU },
+    vPars: 'attribute float aEmber; varying float vEmber;',
+    vBegin: 'vEmber = aEmber;',
+    fPars: 'varying float vEmber; uniform float uFire;',
+    fColor: /* glsl */`
+      diffuseColor.rgb *= vColor;
+      if (vEmber > 0.0 && uFire > 0.0) { // embers breathing in the ash and on the logs
+        float n = vnoise(vWorldPos.xz * 9.0 + vec2(uTime * 0.6, -uTime * 0.45)) * 0.6 + vnoise(vWorldPos.xz * 23.0 + vWorldPos.y * 11.0 - uTime * 1.2) * 0.4;
+        totalEmissiveRadiance += vec3(1.0, 0.3, 0.05) * vEmber * uFire * smoothstep(0.3, 0.75, n) * 3.2;
+      }`,
+  });
+  const props = new THREE.Mesh(mergeGeometries(parts), mat);
+  props.castShadow = props.receiveShadow = true;
+  group.add(props);
+
+  // lantern glass
+  const glassMat = patch(new THREE.MeshBasicMaterial({ color: 0x5a5040 }), { key: 'lampGlass' });
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.22, 0.13), glassMat);
+  glass.position.copy(LAMP);
+  group.add(glass);
+  const glassDay = new THREE.Color(0.32, 0.29, 0.22), glassLit = new THREE.Color(2.6, 1.6, 0.75);
+
+  // flames: three crossed sheets of rising, flickering fire
+  const fg = [];
+  for (let k = 0; k < 3; k++) {
+    const g = new THREE.PlaneGeometry(0.85, 1.2, 1, 8);
+    g.translate(0, 0.6, 0);
+    g.rotateY((k * Math.PI) / 3);
+    g.setAttribute('aSeed', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(k * 1.7 + 0.3), 1));
+    fg.push(g);
+  }
+  const flameMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: U.uTime, uWind: U.uWind, uFire: fireU },
+    vertexShader: /* glsl */`
+      uniform float uTime; uniform float uWind; attribute float aSeed; varying vec2 vUv; varying float vSeed;
+      void main() {
+        vUv = uv; vSeed = aSeed;
+        vec3 p = position; float h = uv.y * uv.y;
+        p.x += (sin(uTime * 2.7 + aSeed * 3.0) * 0.05 + uWind * 0.12) * h;
+        p.z += cos(uTime * 2.3 + aSeed * 5.0) * 0.05 * h;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime; uniform float uFire; varying vec2 vUv; varying float vSeed;
+      float hh(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+      float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hh(i), hh(i + vec2(1, 0)), f.x), mix(hh(i + vec2(0, 1)), hh(i + vec2(1, 1)), f.x), f.y); }
+      void main() {
+        float y = vUv.y, x = (vUv.x - 0.5) * 2.0;
+        float n = vn(vec2(vUv.x * 4.0 + vSeed * 7.0, y * 3.0 - uTime * 2.6)) * 0.65 + vn(vec2(vUv.x * 9.0 - vSeed * 3.0, y * 6.0 - uTime * 4.1)) * 0.35;
+        float w = mix(0.9, 0.05, pow(y, 0.75));
+        float body = 1.0 - smoothstep(w * 0.4, w, abs(x + (n - 0.5) * 0.55 * y));
+        float heat = body * (1.0 - y) * 1.35 + (n - 0.55) * 0.9 * y;
+        float f = smoothstep(0.12, 0.7, heat) * smoothstep(0.0, 0.07, y) * uFire;
+        vec3 c = mix(vec3(0.75, 0.12, 0.02), vec3(1.0, 0.5, 0.08), smoothstep(0.15, 0.5, heat));
+        c = mix(c, vec3(1.0, 0.86, 0.55), smoothstep(0.55, 0.95, heat));
+        gl_FragColor = vec4(c * f * 2.4, 1.0);
+      }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  });
+  const flames = new THREE.Mesh(mergeGeometries(fg), flameMat);
+  flames.position.set(CAMP.x, fy + 0.06, CAMP.z);
+  flames.frustumCulled = false;
+  group.add(flames);
+  const FIRE = new V3(CAMP.x, fy + 0.75, CAMP.z);
+
+  // sparks rising from the fire, and the lantern's halo
+  const NS = 48, sparks = glowPoints(NS + 1), sp = Array.from({ length: NS }, () => ({ x: 0, y: -1e5, z: 0, vx: 0, vy: 0, vz: 0, age: 1, life: 1 }));
+  group.add(sparks.points);
+  let spawn = 0;
+
+  // ---- fairy lights in the oak: strings swagged between its limbs, strands hanging down, and a spiral up the trunk
+  const TB = TREE_BASE, anchors = [];
+  for (const b of tree.branches) {
+    if (b.depth < 1 || b.depth > 2) continue;
+    for (let k = 1; k < b.pts.length; k++) {
+      const p = b.pts[k], hr = Math.hypot(p.x, p.z);
+      if (p.y > 3.7 && p.y < 8.4 && hr > 1.3 && hr < 7.8) anchors.push({ p, b });
+    }
+  }
+  const nearRope = (p) => p.x > -4.25 && p.x < -2.35 && Math.abs(p.z - 0.3) < 0.55 && p.y < 4.2;
+  const bulbs = []; // { x, y, z (base, world), amp, ph, warm, crown }
+  const string = (A, B, sag) => {
+    const L = A.distanceTo(B), n = Math.max(3, Math.round(L / 0.27)), pts = [];
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, p = A.clone().lerp(B, t);
+      p.y -= sag * 4 * t * (1 - t);
+      if (nearRope(p) || Math.hypot(p.x, p.z) < 0.75) return false;
+      pts.push([p, 4 * t * (1 - t)]);
+    }
+    for (const [p, w] of pts) bulbs.push({ x: p.x, y: p.y + TB, z: p.z, amp: 0.06 * w, ph: rnd() * TAU, warm: rnd() < 0.14, crown: true });
+    return true;
+  };
+  for (let made = 0, tries = 0; made < (isMobile ? 6 : 9) && tries < 600 && anchors.length > 1; tries++) {
+    const A = anchors[Math.floor(rnd() * anchors.length)].p, Bs = anchors.filter((o) => o.p !== A && o.p.distanceTo(A) > 2.2 && o.p.distanceTo(A) < 5.2);
+    if (!Bs.length) continue;
+    const B = Bs[Math.floor(rnd() * Bs.length)].p, sag = A.distanceTo(B) * R(0.16, 0.28);
+    if (Math.min(A.y, B.y) - sag < 2.5) continue;
+    if (string(A, B, sag)) made++;
+  }
+  for (let made = 0, tries = 0; made < (isMobile ? 4 : 7) && tries < 300 && anchors.length; tries++) { // hanging strands
+    const A = anchors[Math.floor(rnd() * anchors.length)].p;
+    if (A.y < 4.2 || A.y > 7.2 || Math.hypot(A.x, A.z) < 2) continue;
+    const len = R(0.7, 1.6), n = Math.round(len / 0.24);
+    let ok = true;
+    for (let i = 1; i <= n; i++) if (nearRope(new V3(A.x, A.y - (i / n) * len, A.z))) ok = false;
+    if (!ok) continue;
+    for (let i = 1; i <= n; i++) bulbs.push({ x: A.x, y: A.y - (i / n) * len + TB, z: A.z, amp: 0.05 * (i / n), ph: rnd() * TAU, warm: rnd() < 0.14, crown: true });
+    made++;
+  }
+  { // round the trunk
+    const turns = 3, y0 = 0.55, y1 = 3.3, n = isMobile ? 40 : 56;
+    for (let i = 0; i < n; i++) {
+      const u = i / (n - 1), y = lerp(y0, y1, u), a = u * turns * TAU + 0.6, t = (y + 0.7) / 5;
+      const r = lerp(0.58, 0.4, t) + 0.06 + 0.22 * (1 - smooth(0.2, 1.3, y));
+      bulbs.push({ x: 0.14 * Math.sin(t * 2.3) + Math.cos(a) * r, y: y + TB, z: -0.08 * t + Math.sin(a) * r, amp: 0, ph: rnd() * TAU, warm: rnd() < 0.14, crown: false });
+    }
+  }
+  const NB = bulbs.length, lights = glowPoints(NB);
+  group.add(lights.points);
+  // the light they cast: a few lights spread round the crown, and one before the trunk (towards the first view)
+  const NCROWN = NF_WARM - 3, crownL = Array.from({ length: NCROWN }, () => ({ p: new V3(), n: 0 }));
+  for (const b of bulbs) if (b.crown) {
+    const k = Math.min(NCROWN - 1, Math.floor(((Math.atan2(b.z, b.x) + Math.PI) / TAU) * NCROWN));
+    crownL[k].p.add(new V3(b.x, b.y, b.z)); crownL[k].n++;
+  }
+  for (const c of crownL) if (c.n) c.p.divideScalar(c.n);
+  const trunkL = new V3(-0.148 * 1.3, TB + 1.9, 0.989 * 1.3);
+
+  const slot = (k) => [U.uWispP.value[NW_WISP + k], U.uWispC.value[NW_WISP + k]];
+  const WARM = [1.0, 0.7, 0.4];
+  let shownLights = false;
+  function update(dt, t, cam) {
+    const home = Math.hypot(cam.x, cam.z) < 1600;
+    group.visible = home;
+    const on = home ? smooth(0.22, 0.6, TOD.night) : 0;
+    const fire = on * (1 - 0.75 * smooth(0.3, 0.8, WX.rain));
+    fireU.value = fire;
+    flames.visible = fire > 0.01;
+    flames.scale.setScalar(0.6 + 0.4 * fire);
+    const fl = 0.8 + 0.1 * Math.sin(t * 11.3) + 0.06 * Math.sin(t * 17.9 + 1.3) + 0.05 * Math.sin(t * 29.1 + 0.4);
+    // the lights' slots: fire, lantern, the crown, the trunk
+    let [P, C] = slot(0);
+    P.set(FIRE.x, FIRE.y, FIRE.z, 3.8 * fire * fl); C.set(1.0, 0.5, 0.2, 0.16);
+    [P, C] = slot(1);
+    P.set(LAMP.x, LAMP.y, LAMP.z, 2.3 * on * (0.96 + 0.04 * Math.sin(t * 7.3))); C.set(1.0, 0.66, 0.33, 0.3);
+    for (let k = 0; k < NCROWN; k++) { [P, C] = slot(2 + k); P.set(crownL[k].p.x, crownL[k].p.y, crownL[k].p.z, crownL[k].n ? Math.min(1.8, 0.025 * crownL[k].n) * on : 0); C.set(WARM[0], WARM[1], WARM[2], 0.3); }
+    [P, C] = slot(2 + NCROWN);
+    P.set(trunkL.x, trunkL.y, trunkL.z, 1.3 * on); C.set(WARM[0], WARM[1], WARM[2], 0.35);
+    glassMat.color.copy(glassDay).lerp(glassLit, on * (0.94 + 0.06 * Math.sin(t * 7.3)));
+
+    // bulbs
+    if (on > 0.001) {
+      const w = U.uWind.value;
+      for (let i = 0; i < NB; i++) {
+        const b = bulbs[i], sw = b.amp * (0.4 + w);
+        lights.pos[i * 3] = b.x + Math.sin(t * 1.1 + b.ph) * sw;
+        lights.pos[i * 3 + 1] = b.y;
+        lights.pos[i * 3 + 2] = b.z + Math.cos(t * 0.9 + b.ph * 1.3) * sw;
+        const tw = on * (0.8 + 0.2 * Math.sin(t * (0.6 + (b.ph % 1)) + b.ph * 9)) * 1.6;
+        lights.col[i * 3] = tw; lights.col[i * 3 + 1] = tw * (b.warm ? 0.55 : 0.72); lights.col[i * 3 + 2] = tw * (b.warm ? 0.22 : 0.42);
+        lights.size[i] = 0.26;
+      }
+      lights.dirty(); lights.points.visible = shownLights = true;
+    } else if (shownLights) { lights.size.fill(0); lights.dirty(); lights.points.visible = shownLights = false; }
+
+    // sparks
+    if (fire > 0.01 || sp.some((s) => s.age < s.life)) {
+      spawn += dt * 16 * fire;
+      const wx = U.uWind.value * 0.5;
+      for (let i = 0; i < NS; i++) {
+        const s = sp[i];
+        if (s.age >= s.life) {
+          if (spawn < 1) { sparks.size[i] = 0; continue; }
+          spawn -= 1;
+          s.x = CAMP.x + R(-0.18, 0.18); s.y = fy + 0.35; s.z = CAMP.z + R(-0.18, 0.18);
+          s.vx = R(-0.25, 0.25); s.vy = R(1.1, 2.4); s.vz = R(-0.25, 0.25); s.age = 0; s.life = R(0.8, 2.4);
+        }
+        s.age += dt; s.vy *= 1 - dt * 0.6; s.vx += (wx + Math.sin(t * 3 + i) * 0.4) * dt; s.vz += Math.cos(t * 2.6 + i * 1.7) * 0.4 * dt;
+        s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
+        const k = Math.max(0, 1 - s.age / s.life), b = k * k * (0.6 + 0.4 * Math.sin(t * 20 + i)) * 2.2;
+        sparks.pos[i * 3] = s.x; sparks.pos[i * 3 + 1] = s.y; sparks.pos[i * 3 + 2] = s.z;
+        sparks.col[i * 3] = b; sparks.col[i * 3 + 1] = b * 0.5; sparks.col[i * 3 + 2] = b * 0.14;
+        sparks.size[i] = 0.07;
+      }
+      // the lantern's halo rides along as the last point
+      sparks.pos[NS * 3] = LAMP.x; sparks.pos[NS * 3 + 1] = LAMP.y; sparks.pos[NS * 3 + 2] = LAMP.z;
+      sparks.col[NS * 3] = 0.7 * on; sparks.col[NS * 3 + 1] = 0.45 * on; sparks.col[NS * 3 + 2] = 0.2 * on; sparks.size[NS] = on > 0 ? 0.45 : 0;
+      sparks.dirty(); sparks.points.visible = true;
+    } else {
+      sparks.pos[NS * 3] = LAMP.x; sparks.pos[NS * 3 + 1] = LAMP.y; sparks.pos[NS * 3 + 2] = LAMP.z;
+      sparks.col[NS * 3] = 0.7 * on; sparks.col[NS * 3 + 1] = 0.45 * on; sparks.col[NS * 3 + 2] = 0.2 * on; sparks.size[NS] = on > 0 ? 0.45 : 0;
+      sparks.dirty(); sparks.points.visible = on > 0;
+    }
+    return on;
+  }
+  return { group, update, fire: () => fireU.value, FIRE, LAMP, bulbs: () => NB };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Sound                                                              */
+/* ------------------------------------------------------------------ */
+// Everything you hear is made here with Web Audio (no recordings): wind and rustling leaves, birdsong by
+// day, crickets, an owl and frogs at night, rain and thunder, lapping lakes, babbling streams and rivers,
+// the campfire, your footsteps, the swing's creak and the wisps' chimes. Browsers only allow sound after a
+// touch or a key, so it starts with your first one; the speaker button (or M) turns it off and on.
+function buildSound() {
+  let ctx = null, master = null, wet = null, analyser = null, started = false;
+  let enabled = (() => { try { return localStorage.getItem('meadow-sound') !== '0'; } catch (e) { return true; } })();
+  const R = (a, b) => a + (b - a) * Math.random();
+  const buf = {}, B = {}, stats = { bird: 0, cricket: 0, owl: 0, frog: 0, crackle: 0, chime: 0, step: 0, creak: 0, thunder: 0 };
+  const gain = (v = 0) => { const g = ctx.createGain(); g.gain.value = v; return g; };
+  const filt = (type, f, Q = 0.7) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = Q; return b; };
+  const panner = (v = 0) => { const p = ctx.createStereoPanner(); p.pan.value = v; return p; };
+  const chain = (...n) => { for (let i = 0; i < n.length - 1; i++) n[i].connect(n[i + 1]); return n[n.length - 1]; };
+  const setG = (g, v, tc = 0.3) => g.gain.setTargetAtTime(Math.max(0, v), ctx.currentTime, tc);
+  function noise(kind, secs) {
+    const n = Math.floor(ctx.sampleRate * secs), b = ctx.createBuffer(1, n, ctx.sampleRate), d = b.getChannelData(0);
+    let l = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < n; i++) {
+      const w = Math.random() * 2 - 1;
+      if (kind === 'white') d[i] = w;
+      else if (kind === 'brown') { l = (l + 0.02 * w) / 1.02; d[i] = l * 3.5; }
+      else { // pink
+        b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.969 * b2 + w * 0.153852;
+        b3 = 0.8665 * b3 + w * 0.3104856; b4 = 0.55 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.016898;
+        d[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11; b6 = w * 0.115926;
+      }
+    }
+    return b;
+  }
+  const loop = (b) => { const s = ctx.createBufferSource(); s.buffer = b; s.loop = true; s.start(0, Math.random() * b.duration); return s; };
+
+  // where a sound is: louder near (ref: the distance where it is at half power), and to which side
+  const right = new V3(), toS = new V3();
+  function at(x, y, z, ref) {
+    const c = camera.position;
+    toS.set(x - c.x, y - c.y, z - c.z);
+    const d = toS.length();
+    right.setFromMatrixColumn(camera.matrixWorld, 0);
+    return { g: 1 / (1 + (d / ref) * (d / ref)), pan: d > 0.01 ? clamp(toS.dot(right) / d, -1, 1) * 0.8 : 0, d };
+  }
+  // a short-lived voice: gain → pan → out (and a little into the reverb); torn down when done
+  function voice(p, send = 0.2) {
+    const g = gain(0), pn = panner(p.pan), s = gain(send);
+    g.connect(pn); pn.connect(master); pn.connect(s); s.connect(wet);
+    return { g, end: (t) => setTimeout(() => { g.disconnect(); pn.disconnect(); s.disconnect(); }, Math.max(0, t - ctx.currentTime + 0.3) * 1000) };
+  }
+  const env = (g, t, peak, a, d) => { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + a + d); };
+
+  function start() {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    master = gain(0);
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -14; comp.ratio.value = 3;
+    chain(master, comp, ctx.destination);
+    if (window.__meadow) { analyser = ctx.createAnalyser(); analyser.fftSize = 2048; comp.connect(analyser); }
+    // a soft open-air reverb
+    const n = Math.floor(ctx.sampleRate * 2.6), ir = ctx.createBuffer(2, n, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3.4) * Math.min(1, i / 300); }
+    const conv = ctx.createConvolver(); conv.buffer = ir;
+    wet = gain(1); chain(wet, conv, gain(0.28), master);
+    buf.white = noise('white', 3); buf.pink = noise('pink', 4); buf.brown = noise('brown', 5);
+    // the beds: always running, their loudness follows the scene
+    B.wind = gain(); B.windBP = filt('bandpass', 500, 0.6); chain(loop(buf.pink), B.windBP, filt('lowpass', 1500), B.wind, master);
+    B.leaves = gain(); chain(loop(buf.white), filt('bandpass', 3400, 0.8), B.leaves, master);
+    B.rain = gain(); chain(loop(buf.white), filt('highpass', 900), filt('lowpass', 7500), B.rain, master);
+    B.rainLow = gain(); chain(loop(buf.pink), filt('lowpass', 420), B.rainLow, master);
+    B.lap = gain(); B.lapPan = panner(); chain(loop(buf.brown), filt('lowpass', 620), B.lap, B.lapPan, master);
+    B.brook = gain(); B.brookPan = panner(); B.brookF = [];
+    const bs = loop(buf.white);
+    for (let k = 0; k < 3; k++) { const f = filt('bandpass', R(600, 2400), 7); bs.connect(f); f.connect(B.brook); B.brookF.push(f); }
+    chain(B.brook, B.brookPan, master);
+    B.river = gain(); B.riverPan = panner(); chain(loop(buf.brown), filt('lowpass', 360), B.river, B.riverPan, master);
+    B.fire = gain(); B.firePan = panner(); chain(loop(buf.brown), filt('lowpass', 280), B.fire, B.firePan, master);
+    B.chorus = gain(); const trem = gain(0.5), lfo = ctx.createOscillator(), depth = gain(0.5);
+    lfo.frequency.value = 23; chain(lfo, depth); depth.connect(trem.gain); lfo.start();
+    chain(loop(buf.white), filt('bandpass', 4700, 9), trem, B.chorus, master);
+    started = true;
+  }
+
+  /* ---- one-shots ---- */
+  function bird(x, y, z) {
+    const p = at(x, y, z, 20);
+    if (p.g < 0.01) return;
+    stats.bird++;
+    const v = voice(p, 0.3), o = ctx.createOscillator(), vol = 0.45 * p.g, kind = Math.random(), t0 = ctx.currentTime + 0.03;
+    o.connect(v.g);
+    let t = t0;
+    const note = (f0, f1, d, a = vol) => {
+      o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(60, f1), t + d);
+      env(v.g, t, a, Math.min(0.012, d * 0.3), d * 0.7); t += d;
+    };
+    if (kind < 0.35) { // a quick bright phrase
+      const base = R(2600, 4200);
+      for (let i = 0, n = 3 + Math.floor(Math.random() * 6); i < n; i++) { const f = base * R(0.85, 1.2); note(f, f * R(0.6, 1.5), R(0.04, 0.1)); t += R(0.03, 0.08); }
+    } else if (kind < 0.6) { // a trill
+      const f = R(3000, 5200), d = R(0.025, 0.04);
+      for (let i = 0, n = 8 + Math.floor(Math.random() * 12); i < n; i++) { note(f * 1.08, f * 0.92, d, vol * (0.5 + 0.5 * Math.sin((i / n) * Math.PI))); t += d * 0.6; }
+    } else if (kind < 0.86) { // a fluting whistle, blackbird-like
+      const base = R(1500, 2600);
+      for (let i = 0, n = 2 + Math.floor(Math.random() * 4); i < n; i++) { const f = base * [1, 1.125, 1.25, 1.5, 0.89][Math.floor(Math.random() * 5)]; note(f, f * R(0.9, 1.15), R(0.12, 0.3), vol * 0.8); t += R(0.03, 0.1); }
+    } else { // a wood pigeon's coo, further off
+      const f = R(480, 620);
+      for (const [d, gap] of [[0.35, 0], [0.22, 0.12], [0.5, 0.25]]) { t += gap; note(f * 1.05, f * 0.95, d, vol * 0.9); }
+    }
+    o.start(t0); o.stop(t + 0.05); v.end(t + 0.1);
+  }
+  function owl(x, y, z) {
+    const p = at(x, y, z, 35), v = voice(p, 0.6), o = ctx.createOscillator(), lp = filt('lowpass', 900), f = R(330, 400), vol = 0.3 * p.g;
+    stats.owl++;
+    o.type = 'triangle'; chain(o, lp, v.g);
+    let t = ctx.currentTime + 0.05;
+    const t0 = t, hoot = (d, m) => {
+      o.frequency.setValueAtTime(f * m * 1.04, t); o.frequency.linearRampToValueAtTime(f * m * 0.96, t + d);
+      v.g.gain.setValueAtTime(0.0001, t); v.g.gain.exponentialRampToValueAtTime(vol, t + 0.07); v.g.gain.setValueAtTime(vol, t + d - 0.09); v.g.gain.exponentialRampToValueAtTime(0.0001, t + d); t += d;
+    };
+    hoot(0.5, 1); t += 0.45; hoot(0.22, 1.02); t += 0.12; hoot(0.75, 0.98);
+    o.start(t0); o.stop(t + 0.05); v.end(t + 0.1);
+  }
+  function frog(x, y, z) {
+    const p = at(x, y, z, 10), v = voice(p, 0.12), o = ctx.createOscillator(), bp = filt('bandpass', R(700, 1100), 4), vol = 0.32 * p.g;
+    stats.frog++;
+    o.type = 'sawtooth'; o.frequency.value = R(140, 240); chain(o, bp, v.g);
+    let t = ctx.currentTime + 0.02;
+    const t0 = t;
+    for (let i = 0, n = 1 + Math.floor(Math.random() * 3); i < n; i++) { env(v.g, t, vol, 0.015, R(0.05, 0.09)); t += R(0.12, 0.2); }
+    o.start(t0); o.stop(t); v.end(t + 0.05);
+  }
+  function cricket(c, k) {
+    const p = at(c.x, c.y, c.z, 5), v = voice(p, 0.08), o = ctx.createOscillator(), vol = 0.16 * p.g * k;
+    stats.cricket++;
+    o.frequency.value = c.f; o.connect(v.g);
+    let t = ctx.currentTime + 0.02;
+    const t0 = t;
+    for (let i = 0; i < c.pulses; i++) { env(v.g, t, vol, 0.004, 0.014); t += 0.032; }
+    o.start(t0); o.stop(t); v.end(t + 0.05);
+  }
+  function crackle(p, vol) {
+    const s = ctx.createBufferSource(), f = filt('bandpass', R(1200, 5000), R(0.8, 2)), v = voice(p, 0.1), t = ctx.currentTime + R(0, 0.04), d = R(0.006, 0.03);
+    stats.crackle++;
+    s.buffer = buf.white; chain(s, f, v.g);
+    v.g.gain.setValueAtTime(vol * R(0.4, 1), t); v.g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    s.start(t, Math.random() * 2.5, d + 0.01); v.end(t + d + 0.05);
+  }
+  function thunder(power) {
+    stats.thunder++;
+    const delay = R(0.5, 3.5), t = ctx.currentTime + delay, s = ctx.createBufferSource(), lp = filt('lowpass', 1400 - delay * 250), v = voice({ g: 1, pan: R(-0.6, 0.6) }, 0.5);
+    s.buffer = buf.brown; s.loop = true; chain(s, lp, v.g);
+    const vol = 0.9 * power * (1.3 - delay / 4);
+    lp.frequency.setValueAtTime(1400 - delay * 250, t); lp.frequency.exponentialRampToValueAtTime(140, t + 4);
+    v.g.gain.setValueAtTime(0.0001, t); v.g.gain.exponentialRampToValueAtTime(vol, t + 0.08 + delay * 0.05);
+    let tt = t + 0.3;
+    for (let i = 0; i < 6; i++) { v.g.gain.linearRampToValueAtTime(vol * R(0.35, 0.9), tt); tt += R(0.25, 0.7); }
+    v.g.gain.exponentialRampToValueAtTime(0.0001, tt + 2.5);
+    s.start(t, Math.random() * 2); s.stop(tt + 2.6); v.end(tt + 2.7);
+  }
+  function step(kind, vol) {
+    stats.step++;
+    const v = voice({ g: 1, pan: R(-0.1, 0.1) }, 0.04), t = ctx.currentTime + 0.005;
+    if (kind === 'wood') {
+      const o = ctx.createOscillator();
+      o.frequency.setValueAtTime(R(150, 190), t); o.frequency.exponentialRampToValueAtTime(85, t + 0.08); o.connect(v.g);
+      env(v.g, t, 0.5 * vol, 0.004, 0.11); o.start(t); o.stop(t + 0.14);
+    } else {
+      const s = ctx.createBufferSource(), water = kind === 'water', d = water ? 0.32 : kind === 'snow' ? 0.15 : 0.1;
+      const f = filt(water ? 'lowpass' : 'bandpass', water ? 1100 : kind === 'snow' ? 900 : R(2000, 3200), water ? 0.7 : 0.9);
+      s.buffer = buf.white; chain(s, f, v.g);
+      env(v.g, t, (water ? 0.45 : kind === 'snow' ? 0.4 : 0.3) * vol, 0.012, d); s.start(t, Math.random() * 2.5, d + 0.05);
+    }
+    v.end(t + 0.4);
+  }
+  function creak(p, amt) {
+    stats.creak++;
+    const v = voice(p, 0.15), o = ctx.createOscillator(), bp = filt('bandpass', R(700, 1100), 5), lfo = ctx.createOscillator(), lg = gain(R(20, 45));
+    const t = ctx.currentTime + 0.01, d = R(0.25, 0.5), f = R(150, 230);
+    o.type = 'sawtooth'; lfo.frequency.value = R(18, 35); chain(lfo, lg); lg.connect(o.frequency);
+    o.frequency.setValueAtTime(f, t); o.frequency.linearRampToValueAtTime(f * R(0.8, 1.2), t + d);
+    chain(o, bp, v.g); env(v.g, t, 0.07 * amt * p.g, d * 0.3, d * 0.7);
+    o.start(t); lfo.start(t); o.stop(t + d + 0.02); lfo.stop(t + d + 0.02); v.end(t + d + 0.1);
+  }
+  const SCALE = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66];
+  function chime(p) {
+    stats.chime++;
+    const v = voice(p, 0.7), t = ctx.currentTime + 0.02, f = SCALE[Math.floor(Math.random() * SCALE.length)] * (Math.random() < 0.5 ? 1 : 2);
+    v.g.gain.value = 0.05 * p.g;
+    for (const [m, a, d] of [[1, 1, 2.6], [2.76, 0.35, 1.4], [5.4, 0.12, 0.7]]) {
+      const o = ctx.createOscillator(), g = gain(0);
+      o.frequency.value = f * m; chain(o, g, v.g); env(g, t, a, 0.005, d); o.start(t); o.stop(t + d + 0.05);
+    }
+    v.end(t + 2.8);
+  }
+
+  /* ---- what is around: looked at twice a second ---- */
+  const E = { lake: 0, lakeX: 0, lakeZ: 0, brook: 0, brookX: 0, brookZ: 0, river: 0, riverX: 0, riverZ: 0, leafy: 0, grassy: 1, alpine: 0, groundY: 0 };
+  const obs = [];
+  function survey(f) {
+    let best = 1e9;
+    for (const L of lakesNear(f.x, f.z, 300)) {
+      const d = Math.max(0, lakeQOf(L, f.x, f.z) - 1) * Math.min(L.ax, L.az);
+      if (d < best) { best = d; E.lakeX = L.x; E.lakeZ = L.z; }
+    }
+    E.lake = best < 1e9 ? 1 - smooth(3, 70, best) : 0;
+    let bd = 1e9, rd = 1e9;
+    for (const r of [0, 7, 16, 30]) for (let k = 0, n = r ? 8 : 1; k < n; k++) {
+      const a = (k / 8) * TAU, x = f.x + Math.cos(a) * r, z = f.z + Math.sin(a) * r, W = runningWater(x, z);
+      if (W.kind === 1 && r < bd) { bd = r; E.brookX = x; E.brookZ = z; }
+      if (W.kind === 2 && r < rd) { rd = r; E.riverX = x; E.riverZ = z; }
+    }
+    E.brook = bd < 1e9 ? 1 / (1 + (bd / 9) * (bd / 9)) : 0;
+    E.river = rd < 1e9 ? 1 / (1 + (rd / 16) * (rd / 16)) : 0;
+    const h = heightAt(f.x, f.z);
+    E.groundY = h;
+    E.alpine = smooth(350, 1300, h);
+    E.grassy = (1 - smooth(snowLine(f.x, f.z) - 350, snowLine(f.x, f.z) - 150, h)) * (waterDepth(f.x, f.z) > 0.2 ? 0.3 : 1);
+    E.leafy = clamp(Math.max(1 - smooth(8, 45, Math.hypot(f.x, f.z)), obstaclesNear(f.x, f.z, 30, 'coll', obs).length / 30), 0, 1);
+  }
+
+  let look = 0, nBird = 1, nOwl = 12, nFrog = 1, nCrack = 0, nChime = 3, nBrook = 0, lastFlash = -1, lastStep = 0, lastGround = true, lastOmega = 0;
+  const crickets = Array.from({ length: isMobile ? 2 : 3 }, () => ({ x: 0, y: -1e5, z: 0, f: R(4300, 5300), pulses: 3 + Math.floor(Math.random() * 2), next: R(0, 1) }));
+  function update(dt, t) {
+    if (!started || !enabled || ctx.state !== 'running') return;
+    const now = ctx.currentTime, f = player.mode === 'orbit' ? camera.position : player.pos;
+    const night = TOD.night, day = TOD.day, rain = WX.rain, wind = U.uWind.value, h = TOD.hour;
+    if ((look -= dt) <= 0) { look = 0.5; survey(f); }
+    // wind in gusts, windier up high; leaves rustle in it near trees
+    const gust = 0.62 + 0.3 * Math.sin(t * 0.21) * Math.sin(t * 0.13 + 1.3) + 0.12 * Math.sin(t * 0.9);
+    setG(B.wind, (0.07 + 0.45 * wind * wind) * gust * (1 + 0.8 * E.alpine) * (1 + 0.4 * rain));
+    B.windBP.frequency.setTargetAtTime(360 + 520 * gust * Math.max(wind, 0.2), now, 0.4);
+    setG(B.leaves, 0.14 * wind * E.leafy * gust * gust);
+    setG(B.rain, 0.16 * rain); setG(B.rainLow, 0.14 * rain * rain);
+    // water: a lake lapping, a stream babbling, a river's rush
+    const pl = at(E.lakeX, E.groundY, E.lakeZ, 1e9);
+    B.lapPan.pan.setTargetAtTime(pl.pan * 0.6, now, 0.5);
+    setG(B.lap, 0.24 * E.lake * (0.65 + 0.35 * Math.sin(t * 0.7) * Math.sin(t * 0.43)));
+    setG(B.brook, 0.45 * E.brook);
+    if (E.brook > 0.01 && (nBrook -= dt) <= 0) { nBrook = R(0.04, 0.12); for (const b of B.brookF) b.frequency.setTargetAtTime(R(500, 2600), now, 0.03); }
+    B.brookPan.pan.setTargetAtTime(at(E.brookX, E.groundY, E.brookZ, 1e9).pan * 0.7, now, 0.3);
+    setG(B.river, 0.45 * E.river);
+    B.riverPan.pan.setTargetAtTime(at(E.riverX, E.groundY, E.riverZ, 1e9).pan * 0.6, now, 0.3);
+    // the campfire's roar and crackle
+    const fire = cozy ? cozy.fire() : 0, pf = cozy ? at(cozy.FIRE.x, cozy.FIRE.y, cozy.FIRE.z, 5) : { g: 0, pan: 0 };
+    setG(B.fire, 0.36 * fire * pf.g, 0.15);
+    B.firePan.pan.setTargetAtTime(pf.pan, now, 0.1);
+    if (fire * pf.g > 0.004 && (nCrack -= dt) <= 0) { nCrack = R(0.03, 0.3); crackle(pf, 0.8 * fire * pf.g); if (Math.random() < 0.15) crackle(pf, 1.1 * fire * pf.g); }
+    // birds sing by day, most at dawn and dusk, little in rain or up in the rocks
+    const chorus = Math.max(1 - smooth(1.2, 2.6, Math.abs(h - 6.8)), 0.7 * (1 - smooth(0.8, 2, Math.abs(h - 19.2))));
+    const birdRate = day * (1 - smooth(0.1, 0.45, rain)) * (0.25 + 0.75 * chorus) * (0.5 + 0.5 * E.leafy) * (1 - 0.8 * E.alpine);
+    if (birdRate > 0.01 && (nBird -= dt * birdRate) <= 0) {
+      nBird = R(0.5, 2.2);
+      const a = Math.random() * TAU, d = R(10, 55), home = Math.hypot(f.x, f.z) < 40 && Math.random() < 0.4;
+      if (home) bird(R(-5, 5), TREE_BASE + R(5, 11), R(-5, 5)); else bird(f.x + Math.cos(a) * d, E.groundY + R(3, 10), f.z + Math.sin(a) * d);
+    }
+    // night: an owl now and then, crickets in the grass, frogs by the water
+    if (night > 0.7 && rain < 0.3 && (nOwl -= dt) <= 0) { nOwl = R(18, 50); const a = Math.random() * TAU, d = R(40, 90); owl(f.x + Math.cos(a) * d, E.groundY + 10, f.z + Math.sin(a) * d); }
+    const crK = night * E.grassy * (1 - smooth(0.15, 0.5, rain)) * (1 - E.alpine);
+    setG(B.chorus, 0.06 * crK);
+    if (crK > 0.02) for (const c of crickets) {
+      if (Math.hypot(c.x - f.x, c.z - f.z) > 16) { const a = Math.random() * TAU, d = R(2.5, 10); c.x = f.x + Math.cos(a) * d; c.z = f.z + Math.sin(a) * d; c.y = heightAt(c.x, c.z) + 0.1; }
+      if ((c.next -= dt) <= 0) { c.next = R(0.45, 0.85); cricket(c, crK); }
+    }
+    const frogK = E.lake * (0.3 + 0.7 * night) * (1 - smooth(0.3, 0.7, rain)) * (1 - E.alpine);
+    if (frogK > 0.05 && (nFrog -= dt * frogK) <= 0) {
+      nFrog = R(0.3, 1.6);
+      const dx = E.lakeX - f.x, dz = E.lakeZ - f.z, d = Math.hypot(dx, dz) || 1, s = R(0.3, 0.9) * Math.min(d, 40);
+      frog(f.x + (dx / d) * s + R(-6, 6), E.groundY, f.z + (dz / d) * s + R(-6, 6));
+    }
+    // wisps chime softly when one drifts close
+    if (wisps && U.uWispOn.value > 0.3 && (nChime -= dt) <= 0) {
+      nChime = R(2.5, 7);
+      let best = null, bd = 12;
+      for (const w of wisps.wisps) { const d = w.p.distanceTo(camera.position); if (d < bd && w.fade > 0.5) { bd = d; best = w; } }
+      if (best) chime(at(best.p.x, best.p.y, best.p.z, 6));
+    }
+    // thunder follows the lightning
+    if (WX.flashT >= 0 && lastFlash < 0) thunder(smooth(0.55, 0.9, WX.rain) * smooth(0.7, 0.95, WX.clouds));
+    lastFlash = WX.flashT;
+    // footsteps, landings and swimming strokes
+    if (player.mode === 'walk') {
+      const p = player.pos, s = Math.floor(player.bob / Math.PI);
+      const kind = onJetty(p.x, p.z) && p.y > JETTY.top - 0.3 ? 'wood' : player.swim || waterDepth(p.x, p.z) > 0.12 ? 'water' : heightAt(p.x, p.z) > snowLine(p.x, p.z) - 60 ? 'snow' : 'grass';
+      if (s !== lastStep && (player.onGround || player.swim) && player.speed > 0.4) step(kind, clamp(player.speed / 6, 0.35, 1));
+      if (player.onGround && !lastGround) step(kind, 1);
+      lastStep = s; lastGround = player.onGround;
+    }
+    // the swing creaks as it turns at either end
+    if (swing) {
+      const om = swing.state.omega, th = swing.state.theta;
+      if (Math.sign(om) !== Math.sign(lastOmega) && Math.abs(th) > 0.07) { const p = at(swing.pivot.x, swing.pivot.y, swing.pivot.z, 8); if (p.g > 0.02) creak(p, clamp(Math.abs(th) * 2.2, 0.25, 1)); }
+      lastOmega = om;
+    }
+  }
+
+  // on and off
+  function fade(to, secs) { master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setTargetAtTime(to, ctx.currentTime, secs / 3); }
+  function wake() {
+    if (!enabled) return;
+    if (!started) { try { start(); } catch (e) { enabled = false; return; } }
+    if (ctx.state !== 'running') ctx.resume();
+    fade(0.85, 2);
+  }
+  function setEnabled(v) {
+    enabled = v;
+    try { localStorage.setItem('meadow-sound', v ? '1' : '0'); } catch (e) { /* private browsing */ }
+    if (v) wake();
+    else if (started) { fade(0, 0.4); setTimeout(() => { if (!enabled) ctx.suspend(); }, 600); }
+  }
+  function visible(v) { if (!started) return; if (!v) ctx.suspend(); else if (enabled) ctx.resume(); }
+  const level = () => { if (!analyser) return 0; const a = new Float32Array(analyser.fftSize); analyser.getFloatTimeDomainData(a); let s = 0; for (const x of a) s += x * x; return Math.sqrt(s / a.length); };
+  // in debug only: the energy in a band of frequencies, for tests
+  const band = (lo, hi) => { if (!analyser) return -200; const a = new Float32Array(analyser.frequencyBinCount); analyser.getFloatFrequencyData(a); const hz = ctx.sampleRate / analyser.fftSize; let m = -200; for (let i = Math.floor(lo / hz); i <= Math.min(a.length - 1, Math.ceil(hi / hz)); i++) m = Math.max(m, a[i]); return m; };
+  return { update, wake, setEnabled, visible, level, band, stats, enabled: () => enabled, started: () => started, ctx: () => ctx };
 }
 
 // Bats at dusk, darting around the crown and over the water.
@@ -5549,7 +6218,7 @@ const GradeShader = {
 /* ------------------------------------------------------------------ */
 /*  Build everything                                                   */
 /* ------------------------------------------------------------------ */
-let swing, birds, skyBirds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes, runWater, ruins, wisps, rain;
+let swing, birds, skyBirds, bats, butterflies, fireflies, animals, lake, motes, controls, composer, godrays, grade, grass, sky, tree, terrain, forest, grassTiles, worldLakes, runWater, ruins, wisps, cozy, sound, rain;
 
 async function init() {
   await step('Painting the sky…');
@@ -5613,12 +6282,16 @@ async function init() {
   scene.add(bats.mesh);
   butterflies = buildButterflies(isMobile ? 16 : 28);
   scene.add(butterflies.mesh);
-  fireflies = buildFireflies(isMobile ? 90 : 170);
+  fireflies = buildFireflies(isMobile ? 120 : 240);
   scene.add(fireflies);
   ruins = buildRuins();
   scene.add(ruins.group);
   wisps = buildWisps();
   scene.add(wisps.points);
+  cozy = buildCozy();
+  scene.add(cozy.group);
+  sound = buildSound();
+  syncSound();
   motes = buildMotes();
   scene.add(motes);
   rain = buildRain();
@@ -5657,7 +6330,7 @@ async function init() {
   }
   if (start === 'walk') enterWalk();
   settleWorld();
-  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, runWater, ruins, ruinSite, wisps, controls, settleWorld, WX, U, rain, skyBirds, forestTile, lakeAt, lakeEdge, cellLake, lakesNear, coverAt, bloomKind, BLOOMS, fieldEdge, alpineMask, heroShade, runningWater, streamAt, valleyF, snowLine, baseHeight0, RIV, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
+  if (params.has('debug')) window.__meadow = { renderer, scene, camera, swing, tree, grass, animals, lake, player, terrain, forest, grassTiles, worldLakes, runWater, ruins, ruinSite, wisps, cozy, CAMP, sound, controls, settleWorld, WX, U, rain, skyBirds, forestTile, lakeAt, lakeEdge, cellLake, lakesNear, coverAt, bloomKind, BLOOMS, fieldEdge, alpineMask, heroShade, runningWater, streamAt, valleyF, snowLine, baseHeight0, RIV, worldHeight, setHour, enterWalk, exitWalk, interact, keys, WL, TREE_BASE, LAKE, JETTY, heightAt, waterDepth, lakeQ };
 
   renderer.compile(scene, camera);
   composer.render(0.016);
@@ -6137,6 +6810,27 @@ function openWeather(on) {
   wxBtn.setAttribute('aria-expanded', String(on));
 }
 wxBtn.addEventListener('click', () => openWeather(wxPanel.hidden));
+// sound: the first touch or key starts it; the speaker button or M turns it off and on
+function syncSound() {
+  const sndBtn = $('sndBtn');
+  if (!sound || !sndBtn) return;
+  sndBtn.setAttribute('aria-pressed', String(sound.enabled()));
+  sndBtn.title = sound.enabled() ? 'Sound on (M)' : 'Sound off (M)';
+}
+function toggleSound() {
+  if (!sound) return;
+  if (sound.enabled() && !sound.started()) sound.wake(); // the first press starts it
+  else sound.setEnabled(!sound.enabled());
+  syncSound();
+}
+$('sndBtn').addEventListener('click', toggleSound);
+for (const ev of ['pointerdown', 'keydown', 'touchstart']) addEventListener(ev, (e) => {
+  if (sound && !(e.target instanceof Element && e.target.closest('#sndBtn')) && !(ev === 'keydown' && e.code === 'KeyM')) sound.wake();
+}, { capture: true, passive: true });
+addEventListener('keydown', (e) => {
+  if (e.code === 'KeyM' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.target instanceof HTMLInputElement && e.target.type !== 'range')) toggleSound();
+});
+document.addEventListener('visibilitychange', () => { if (sound) sound.visible(!document.hidden); });
 wxPanel.addEventListener('keydown', (e) => { if (e.key === 'Escape') { openWeather(false); wxBtn.focus(); } });
 // keep the panel just above the dock, however many rows the dock wraps to
 new ResizeObserver(() => document.documentElement.style.setProperty('--dock-h', $('dock').offsetHeight + 'px')).observe($('dock'));
@@ -6179,6 +6873,7 @@ addEventListener('resize', () => {
   if (lake && lake.water.userData.resize) lake.water.userData.resize();
   if (fireflies) fireflies.userData.scale.value = innerHeight * pixelRatio;
   if (wisps) wisps.points.userData.scale.value = innerHeight * pixelRatio;
+  for (const u of GLOW_SCALES) u.value = innerHeight * pixelRatio;
 });
 
 /* ------------------------------------------------------------------ */
@@ -6219,6 +6914,15 @@ function followLife() {
 // The sun's shadow box sits on the swing tree around home, and on you once you have wandered off,
 // snapped to whole shadow-map texels so the shadows don't shimmer as you walk.
 const _lx = new V3(), _ly = new V3(), _focus = new V3(), Y_UP = new V3(0, 1, 0);
+// How clear a low sun is of the land, seen from p: march out along its bearing and find the steepest rise.
+function sunClear(p) {
+  const sd = U.uSunDir.value, hl = Math.hypot(sd.x, sd.z) || 1;
+  if (sd.y / hl > 0.3) return 1;
+  const dx = sd.x / hl, dz = sd.z / hl;
+  let worst = -1;
+  for (let d = 25; d < 14000; d *= 1.18) worst = Math.max(worst, (heightAt(p.x + dx * d, p.z + dz * d) - p.y) / d);
+  return smooth(-0.004, 0.012, sd.y / hl - worst);
+}
 function placeSun() {
   if (!sunLight) return;
   const dir = U.uLightDir.value, sc = sunLight.shadow.camera;
@@ -6243,6 +6947,7 @@ function placeSun() {
 
 // Build whatever is missing around the camera right away (after a jump across the world).
 function settleWorld() {
+  U.uSunVis.value = sunClear(camera.position);
   terrain.update(camera.position, Infinity);
   forest.update(camera.position, Infinity, leafyWanted());
   grassTiles.update(camera.position, Infinity);
@@ -6325,7 +7030,9 @@ function frame() {
   birds.mesh.visible = TOD.day > 0.4 && WX.rain < 0.4;
   skyBirds.update(dt, player.mode === 'orbit' ? camera.position : player.pos, h);
   fireflies.visible = dryish;
-  wisps.update(dt, player.mode === 'orbit' ? camera.position : player.pos, TOD.night * (1 - 0.6 * WX.rain));
+  const wispOn = wisps.update(dt, player.mode === 'orbit' ? camera.position : player.pos, TOD.night * (1 - 0.6 * WX.rain));
+  U.uWispOn.value = Math.max(wispOn || 0, cozy.update(dt, t, camera.position));
+  sound.update(dt, t);
   bats.update(dt, dryish && TOD.night > 0.25 && ((h > 19.9 && h < 23.2) || (h > 3.6 && h < 5.7)));
   butterflies.update(t, h > 8.2 && h < 19.4 && WX.rain < 0.12 && WX.clouds < 0.8);
   let threat = null;
@@ -6340,6 +7047,9 @@ function frame() {
     const L = worldLakes.nearest(), [x, z] = lakeEdge(L, fishRnd() * TAU, 0.75 * Math.sqrt(fishRnd()));
     if (worldLakes.nearestDist() < 150 && waterDepth(x, z) > 0.8) addRipple(x, z, 1.1);
   }
+
+  // is a low sun behind the hills, seen from here? (the mist only glows with it while it is in sight)
+  U.uSunVis.value += (sunClear(camera.position) - U.uSunVis.value) * Math.min(1, dt * 3);
 
   // sun on screen for the god rays
   const sd = U.uSunDir.value;
